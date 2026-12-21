@@ -93,7 +93,7 @@ def _run_analysis(app):
 def _summary(app):
     for d in app.tabs[0].dataframe:
         cols = list(d.value.columns)
-        if "Best Model" in cols and "R²" in cols:
+        if "Selected model" in cols and "R²" in cols:
             return d.value
     return None
 
@@ -111,8 +111,33 @@ class TestTabKinetics:
         _run_analysis(app)
         summary = _summary(app)
         assert summary is not None
-        for model in summary["Best Model"]:
+        for model in summary["Selected model"]:
             assert model in MODEL_NAMES
+
+    def test_summary_has_akaike_weight_columns(self, app, csv_bytes):
+        _upload_csv(app, csv_bytes)
+        _run_analysis(app)
+        summary = _summary(app)
+        assert summary is not None
+        assert {
+            "Selected model",
+            "Akaike weight",
+            "Models with ΔAICc ≤ 2",
+        } <= set(summary.columns)
+
+    def test_all_models_weights_sum_to_one(self, app, csv_bytes):
+        _upload_csv(app, csv_bytes)
+        _run_analysis(app)
+        tables = [
+            d.value
+            for d in app.tabs[0].dataframe
+            if {"Model", "ΔAICc", "Akaike weight", "n_params"} <= set(d.value.columns)
+        ]
+        assert len(tables) == 2
+        for table in tables:
+            weights = pd.to_numeric(table["Akaike weight"], errors="coerce").dropna()
+            assert len(weights) > 0
+            assert np.isclose(weights.sum(), 1.0, atol=1e-5)
 
     def test_excluding_a_point_drops_points_used_by_one(self, app, csv_bytes):
         _upload_csv(app, csv_bytes)
@@ -264,6 +289,13 @@ class TestTabComparison:
 
 
 class TestTabArrhenius:
+    def test_arrhenius_default_model_is_pseudo_first(self, app, csv_bytes):
+        app.file_uploader(key="arrhenius_files").set_value(
+            [("t25.csv", csv_bytes, "text/csv")]
+        ).run()
+        tab = app.tabs[7]
+        assert tab.selectbox(key="arr_model_choice").value == "Pseudo-first"
+
     def test_arrhenius_extracts_ea_from_two_temperatures(self, app, csv_bytes):
         # The 60 °C run must be faster than the 25 °C run; identical files would
         # give the same k at both temperatures and Ea = 0, testing nothing.

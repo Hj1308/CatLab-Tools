@@ -154,7 +154,7 @@ def run_ods_analysis(
     fits_data = {}
 
     for sheet in sheets:
-        df = xl.parse(sheet).dropna()
+        df = pd.read_excel(xl, sheet_name=sheet).dropna()
         df.columns = ["Time (min)", "Removal (%)"]
         t_arr = df["Time (min)"].values.astype(float)
         rem = df["Removal (%)"].values.astype(float) / 100.0
@@ -190,7 +190,7 @@ def run_ods_analysis(
     # ── PLOT 1: Conversion vs Time ──
     fig, ax = plt.subplots(figsize=(10, 6))
     for i, sheet in enumerate(sheets):
-        df = xl.parse(sheet).dropna()
+        df = pd.read_excel(xl, sheet_name=sheet).dropna()
         df.columns = ["Time (min)", "Removal (%)"]
         t_plot = df["Time (min)"].values.astype(float)
         X_plot = df["Removal (%)"].values.astype(float)

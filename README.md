@@ -161,7 +161,7 @@ Active site density from direct measurement (TPD/TPR/chemisorption) or BET + mat
 
 ### Option B — Carbon-based / Metal-free Catalysts (mass-normalized)
 
-For graphene-like, N/B-doped carbon, BCN, and similar materials, defining "active sites" is
+For graphene-like, N/B-doped carbon and similar materials, defining "active sites" is
 ambiguous. Mass-normalized TOF is the standard in the ODS literature for metal-free catalysts.
 
 ```
