@@ -58,6 +58,10 @@ MARKERS = ["o", "s", "^", "D", "v", "P", "*", "X", "h"]
 # parameter), so the set is currently empty.
 BEST_MODEL_EXCLUDE = set()
 
+# Akaike weight above which the app calls one model "clearly supported".
+# A display convention of this app, not a statistical test.
+WEIGHT_CLEAR = 0.7
+
 # Gradient tolerance for every curve_fit call in _fit_nonlinear.
 # SciPy's default gtol = 1e-8 is an absolute-scale test on the gradient of the
 # cost.  ODS residuals are concentrations of order 1e-4 mol/L, so their squared

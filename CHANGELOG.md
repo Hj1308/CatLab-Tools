@@ -27,6 +27,13 @@
   matplotlib 3.7–3.11 and on Python 3.14 (whose pickle rejects the `itertools.count`
   inside categorical-axis units), and CI now runs Python 3.10–3.14.
 
+### Changed
+- Arrhenius tab now defaults to Pseudo-first-order and reports Eₐ as "N/A — mixed models" when Best (AICc) selects different models at different temperatures.
+- Arrhenius fits are now weighted by each k standard error when all are valid (unweighted otherwise), and the Fit column shows which was used.
+- Interpretation guide replaces the unsourced Eₐ bands with a note on the L-H k_LH constant and Power-Law units.
+- Tab 1 now shows Akaike weights, lists models with ΔAICc ≤ 2, renames the column to "Selected model", and adds an expander with ΔAICc and Akaike weights for all models.
+- Reworded the mass-normalized TOF description.
+
 ### Fixed
 - **Value ± SE is rounded per GUM.** `_fmt_pm` printed every mantissa with two
   decimals, so an SE of 0.012 showed as ± 0.01 (understated by about 20 %) and a
@@ -36,6 +43,7 @@
   (JCGM 100:2008, 7.2.6). Fitted values are unchanged; the `k (±SE)` text in the
   Tab 1 tables and in their CSV download now carries the GUM-rounded digits. The
   Tab 8 Arrhenius title uses the same rule via the new `fmt_unc`.
+- Replaced deprecated pandas `ExcelFile.parse` calls with `pd.read_excel` in the ODS workbook reader.
 
 ## v3.8.0 (2026-10-02)
 

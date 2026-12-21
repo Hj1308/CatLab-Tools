@@ -3,7 +3,7 @@
 import numpy as np
 from scipy import stats as scipy_stats
 
-from .kinetics_engine import _to_mol_L, MW_S
+from .kinetics_engine import _to_mol_L, MW_S, _r2
 
 R_GAS = 8.314  # J/(mol·K)
 
@@ -57,6 +57,62 @@ def _arrhenius_ci(cov, n_T):
     Ea_ci = np.sqrt(cov[0, 0]) * R_GAS / 1000.0 * t_crit
     lnA_ci = np.sqrt(cov[1, 1]) * t_crit
     return Ea_ci, lnA_ci, df
+
+
+def arrhenius_fit(T_K, k, k_se=None):
+    """Fit ln k = ln A - Ea/(R T).
+
+    Weighted least squares when k_se is given and every entry is finite and > 0:
+    sigma(ln k) = k_se / k, weights w = 1 / sigma(ln k) passed to np.polyfit
+    (w multiplies residuals, so w = 1/sigma), cov=True. Otherwise unweighted.
+    Returns dict: Ea_kJ, Ea_ci, lnA, lnA_ci, df, r2, n_T, weighted (bool).
+    CIs come from _arrhenius_ci (t-distribution, df = n_T - 2); for n_T == 2,
+    no cov is computed (np.polyfit(..., cov=True) raises for 2 points),
+    Ea_ci and lnA_ci are NaN and df = 0. Raises ValueError for n_T < 2 or k <= 0.
+    """
+    T_arr = np.asarray(T_K, dtype=float)
+    k_arr = np.asarray(k, dtype=float)
+    n_T = len(k_arr)
+    if len(T_arr) != n_T:
+        raise ValueError("T_K and k must have the same length")
+    if n_T < 2:
+        raise ValueError("At least 2 temperatures are required")
+    if np.any(k_arr <= 0) or not np.all(np.isfinite(k_arr)):
+        raise ValueError("All k values must be finite and > 0")
+
+    inv_T = 1.0 / T_arr
+    ln_k = np.log(k_arr)
+
+    weighted = False
+    w = None
+    if k_se is not None:
+        k_se_arr = np.asarray(k_se, dtype=float)
+        if len(k_se_arr) == n_T and np.all(np.isfinite(k_se_arr)) and np.all(k_se_arr > 0):
+            sigma_ln_k = k_se_arr / k_arr
+            w = 1.0 / sigma_ln_k
+            weighted = True
+
+    if n_T >= 3:
+        coeffs, cov = np.polyfit(inv_T, ln_k, 1, w=w, cov=True)
+        Ea_ci, lnA_ci, df = _arrhenius_ci(cov, n_T)
+    else:
+        coeffs = np.polyfit(inv_T, ln_k, 1, w=w)
+        Ea_ci, lnA_ci, df = _arrhenius_ci(None, n_T)
+
+    slope = coeffs[0]
+    lnA = float(coeffs[1])
+    Ea_kJ = float(-slope * R_GAS / 1000.0)
+    r2 = _r2(ln_k, np.polyval(coeffs, inv_T))
+    return {
+        "Ea_kJ": Ea_kJ,
+        "Ea_ci": float(Ea_ci),
+        "lnA": lnA,
+        "lnA_ci": float(lnA_ci),
+        "df": df,
+        "r2": r2,
+        "n_T": n_T,
+        "weighted": weighted,
+    }
 
 
 def linear_intercept_check(x, y, expected, conf=0.95):

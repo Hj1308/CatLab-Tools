@@ -53,6 +53,8 @@ from catlab.kinetics_engine import (
     fmt_unc,
     _fit_nonlinear,
     _best_model,
+    akaike_weights,
+    WEIGHT_CLEAR,
     _auto_saturation_exclusions,
     _anchor_mask,
 )
@@ -63,7 +65,8 @@ from catlab.metrics import (
     _C0_both,
     _initial_tof_site,
     _initial_tof_mass,
-    _arrhenius_ci,
+    _arrhenius_ci,  # noqa: F401  re-exported for tests/test_app_ods.py
+    arrhenius_fit,
     c_to_user,
     linear_intercept_check,
 )
@@ -307,12 +310,15 @@ models (too few points for their parameters) are excluded, but all kinetic
 models including zero-order compete on equal footing.
 
 **Model classes:**
-- *Mechanistic*: L-H (surface-reaction based)
+- *Surface-reaction model*: L-H
 - *Simplified mechanistic*: Zero-, Pseudo-first-, Pseudo-second-order, Power-Law
 - *Semi-empirical*: Pseudo-first (initial drop) — two-stage (fast initial step + first-order)
 - *Phenomenological / empirical*: Elovich (chemisorption heterogeneity),
   Avrami (nucleation/growth — uncommon in ODS; use with caution),
   Double-Exponential (two-site parallel decay — high overfitting risk with < 10 points)
+
+A good AICc fit to a single concentration–time curve does not establish a mechanism.
+Testing L-H needs initial rates measured at several initial concentrations.
         """)
     st.sidebar.subheader("Figure export")
     fig_journal = st.sidebar.selectbox(
@@ -932,21 +938,26 @@ def _tab_kinetics(cfg, uploaded):
         plt.close(fig_lin)
 
     # ── Summary table ─────────────────────────────────────────────
-    st.subheader("📊 Fitting Summary (Best Model by AICc)")
+    st.subheader("📊 Fitting Summary (selected model, AICc)")
     rows = []
     for col, res in all_results.items():
         best = _best_model(res, model_names)
+        w = akaike_weights(res, model_names=model_names)
         cat_label = col.replace(" Removal (%)", "").strip()
         if best is None:
             rows.append(
                 {
                     "Catalyst": cat_label,
-                    "Best Model": "All fits failed",
+                    "Selected model": "All fits failed",
+                    "Akaike weight": "–",
+                    "Models with ΔAICc ≤ 2": "–",
                     "Clamped": "yes" if clamped_per_cat.get(col) else "",
                 }
             )
             continue
         br = res[best]
+        best_w = w.get(best, {}).get("weight", 0.0)
+        models_le2 = [m for m in model_names if m in w and w[m]["delta_aicc"] <= 2.0]
         r0 = br.get("r0", float("nan"))
         V = cfg["V_fuel"]
         m = cfg["m_cat"]
@@ -964,10 +975,14 @@ def _tab_kinetics(cfg, uploaded):
             notes.append("t=0 added")
         if br.get("at_bound"):
             notes.append(f"⚠️ {'; '.join(br['at_bound'])} (SE not valid)")
+        if best_w < WEIGHT_CLEAR:
+            notes.append(f"⚠️ data do not single out one model (w = {best_w:.2f})")
         rows.append(
             {
                 "Catalyst": cat_label,
-                "Best Model": best,
+                "Selected model": best,
+                "Akaike weight": f"{best_w:.3f}",
+                "Models with ΔAICc ≤ 2": ", ".join(models_le2),
                 "k": (
                     f"{_fmt_sci(br.get('k'))} (SE N/A)"
                     if br.get("at_bound")
@@ -981,12 +996,46 @@ def _tab_kinetics(cfg, uploaded):
                 "t½ (min)": _fmt_thalf(t_half),
                 "r₀ (mol/L/min)": _fmt_sci(r0),
                 "r₀/m (mol/g/min)": _fmt_sci(r0_m),
-                "L-H Regime": br.get("regime", "–") if best == "L-H" else "–",
+                "L-H Regime": (
+                    br.get("regime", "–") if (best == "L-H" and best_w >= WEIGHT_CLEAR) else "–"
+                ),
                 "Clamped": "yes" if clamped_per_cat.get(col) else "",
                 "Note": " | ".join(notes),
             }
         )
     st.dataframe(pd.DataFrame(rows), use_container_width=True)
+
+    with st.expander("All models — ΔAICc and Akaike weight", expanded=False):
+        for col, res in all_results.items():
+            cat_label = col.replace(" Removal (%)", "").strip()
+            st.markdown(f"**{cat_label}**")
+            w = akaike_weights(res, model_names=model_names)
+            fitted_models = [m for m in model_names if m in w]
+            fitted_models.sort(key=lambda m: res[m].get("aicc", float("inf")))
+            other_models = [m for m in model_names if m not in w]
+            model_rows = []
+            for m in fitted_models:
+                model_rows.append(
+                    {
+                        "Model": m,
+                        "AICc": res[m].get("aicc", "N/A"),
+                        "ΔAICc": w[m]["delta_aicc"],
+                        "Akaike weight": w[m]["weight"],
+                        "n_params": N_PARAMS.get(m, ""),
+                    }
+                )
+            for m in other_models:
+                status = "failed" if not res[m].get("converged", True) else "N/A"
+                model_rows.append(
+                    {
+                        "Model": m,
+                        "AICc": status,
+                        "ΔAICc": status,
+                        "Akaike weight": status,
+                        "n_params": N_PARAMS.get(m, ""),
+                    }
+                )
+            st.dataframe(pd.DataFrame(model_rows), use_container_width=True, hide_index=True)
 
     # ── Auto-saturation details: with vs without exclusion ─────────
     any_auto_excl = any(auto_excl_per_cat.get(c) for c in all_results)
@@ -1782,7 +1831,7 @@ standard in the ODS literature for carbon-based catalysts.
             st.markdown("""
 **Why mass-normalized TOF for metal-free carbon catalysts?**
 
-For graphene-like, N/B-doped carbon, BCN, and similar materials:
+For graphene-like, N/B-doped carbon and similar materials:
 - XPS gives **total** heteroatom content — pyridinic, pyrrolic, graphitic N are
   all reported, but only pyridinic N (and possibly pyrrolic) is catalytically active.
 - BET area includes micropores and mesopores inaccessible to DBT (MW=184 g/mol).
@@ -2062,21 +2111,22 @@ Linearised: $\ln k = \ln A - \dfrac{E_a}{R} \cdot \dfrac{1}{T}$
         )
         temps_C.append(T)
     model_names = MODEL_NAMES
+    best_choice = "Best (AICc) — not recommended"
     model_choice_arr = st.selectbox(
         "Kinetic model for k extraction",
-        ["Best (AICc)", "Pseudo-first", "Pseudo-second-order", "L-H"],
+        ["Pseudo-first", "Pseudo-second-order", "L-H", best_choice],
         index=0,
         key="arr_model_choice",
     )
-    if model_choice_arr == "Best (AICc)":
+    if model_choice_arr == best_choice:
         st.warning(
-            "⚠️ **Warning:** 'Best (AICc)' may select **different models at different temperatures**, "
-            "which violates the assumption of a constant reaction mechanism. "
-            "Ea extracted from mixed-model k(T) values is physically meaningless. "
-            "Select a **single fixed model** (e.g. Pseudo-second-order) for a valid Arrhenius plot."
+            "⚠️ Use the same model at every temperature. Pseudo-first-order is the usual choice "
+            "for ODS with excess oxidant. 'Best (AICc)' can pick different models at different "
+            "temperatures; Eₐ is then not reported."
         )
     if st.button("▶ Run Arrhenius Fitting", key="run_arrhenius"):
         results_per_T = {}
+        chosen_models_all = {}
         catalyst_names_all = None
         progress = st.progress(0)
         for idx, (uf, T_C) in enumerate(zip(uploaded_files, temps_C)):
@@ -2090,19 +2140,30 @@ Linearised: $\ln k = \ln A - \dfrac{E_a}{R} \cdot \dfrac{1}{T}$
             if catalyst_names_all is None:
                 catalyst_names_all = removal_cols
             cat_k = {}
+            chosen_this_T = {}
             for col in removal_cols:
                 removal = df[col].dropna().values[: len(t)].astype(float)
                 Ct = C0 * (1 - removal / 100.0)
                 res = _fit_nonlinear(t, Ct, C0)
                 chosen = (
                     _best_model(res, model_names)
-                    if model_choice_arr == "Best (AICc)"
+                    if model_choice_arr == best_choice
                     else model_choice_arr
                 )
-                cat_k[col] = (
-                    res[chosen]["k"] if (chosen and res[chosen].get("converged", True)) else None
-                )
+                chosen_this_T[col] = chosen
+                if chosen and res[chosen].get("converged", True):
+                    fit_res = res[chosen]
+                    k_val = fit_res.get("k")
+                    k_se = None
+                    if not fit_res.get("at_bound"):
+                        se_val = fit_res.get("k_se")
+                        if se_val is not None and np.isfinite(se_val):
+                            k_se = float(se_val)
+                    cat_k[col] = (k_val, k_se)
+                else:
+                    cat_k[col] = (None, None)
             results_per_T[T_K] = cat_k
+            chosen_models_all[T_K] = chosen_this_T
             progress.progress((idx + 1) / len(uploaded_files))
         progress.empty()
         if not results_per_T or catalyst_names_all is None:
@@ -2116,38 +2177,78 @@ Linearised: $\ln k = \ln A - \dfrac{E_a}{R} \cdot \dfrac{1}{T}$
             ax = axes[0][ci]
             color = COLORS[ci % len(COLORS)]
             k_vals = []
+            k_se_vals = []
             T_valid = []
+            models_str = None
+            mixed_models = False
+            if model_choice_arr == best_choice:
+                chosen_seq = [chosen_models_all.get(T_K, {}).get(cat) for T_K in T_K_list]
+                models_str = ", ".join(
+                    f"{T_K - 273.15:g} °C: {m or 'failed'}" for T_K, m in zip(T_K_list, chosen_seq)
+                )
+                distinct_models = {m for m in chosen_seq if m is not None}
+                mixed_models = len(distinct_models) > 1
+            if mixed_models:
+                ax.set_title(f"{cat}\n(mixed models — Eₐ not reported)")
+                st.warning(
+                    f"⚠️ **Mixed kinetic models for {cat}:** the selected model is not the "
+                    f"same at every temperature ({models_str}). Eₐ is not reported; select "
+                    "one fixed model for a valid Arrhenius fit."
+                )
+                arrh_rows.append(
+                    {
+                        "Catalyst": cat,
+                        "Eₐ (kJ/mol)": "N/A — mixed models",
+                        "Model per temperature": models_str,
+                        "n_T": 0,
+                    }
+                )
+                continue
             for T_K in T_K_list:
-                k = results_per_T[T_K].get(cat)
-                if k is not None and k > 0:
-                    k_vals.append(k)
+                entry = results_per_T[T_K].get(cat)
+                if entry is None:
+                    continue
+                k, k_se = entry
+                if k is not None and np.isfinite(k) and k > 0:
+                    k_vals.append(float(k))
+                    k_se_vals.append(k_se)
                     T_valid.append(T_K)
             if len(k_vals) < 2:
                 ax.set_title(f"{cat}\n(insufficient valid k)")
-                arrh_rows.append({"Catalyst": cat, "Eₐ (kJ/mol)": "N/A", "n_T": len(k_vals)})
+                row = {"Catalyst": cat, "Eₐ (kJ/mol)": "N/A", "n_T": len(k_vals)}
+                if models_str is not None:
+                    row["Model per temperature"] = models_str
+                arrh_rows.append(row)
                 continue
             inv_T_v = np.array([1.0 / T for T in T_valid])
-            ln_k = np.log(np.array(k_vals))
+            k_arr = np.array(k_vals, dtype=float)
+            ln_k = np.log(k_arr)
+            k_se_arr = np.array([np.nan if se is None else se for se in k_se_vals], dtype=float)
             try:
-                n_T = len(k_vals)
-                df_arr = n_T - 2
-                if df_arr >= 1:
-                    coeffs, cov = np.polyfit(inv_T_v, ln_k, 1, cov=True)
-                    Ea_ci, lnA_ci, df_arr = _arrhenius_ci(cov, n_T)
-                else:
-                    coeffs = np.polyfit(inv_T_v, ln_k, 1)
-                    Ea_ci, lnA_ci, df_arr = _arrhenius_ci(None, n_T)
+                fit = arrhenius_fit(np.array(T_valid, dtype=float), k_arr, k_se_arr)
+                Ea_kJ = fit["Ea_kJ"]
+                Ea_ci = fit["Ea_ci"]
+                lnA_ci = fit["lnA_ci"]
+                df_arr = fit["df"]
+                r2_arr = fit["r2"]
+                n_T = fit["n_T"]
+                weighted = fit["weighted"]
+                if df_arr < 1:
                     st.warning(
                         "⚠️ **2-point Arrhenius fit** — only 2 temperatures were used, "
                         "so the fit has zero degrees of freedom (df = n_T − 2 = 0). "
                         "No valid 95% confidence interval can be reported; only the "
                         "point estimate of Eₐ is shown."
                     )
-                slope = coeffs[0]
-                intercept = coeffs[1]
-                Ea_kJ = -slope * R_GAS / 1000.0
+                if 2 <= n_T < 4:
+                    st.info(
+                        f"Only {n_T} temperatures were used for {cat}: df = n_T − 2 = "
+                        f"{df_arr}. The 95 % CI is wide; at least 4 temperatures are recommended."
+                    )
+                slope = -Ea_kJ * 1000.0 / R_GAS
+                intercept = fit["lnA"]
+                coeffs = np.array([slope, intercept])
                 A_val = np.exp(intercept)
-                r2_arr = _r2(ln_k, np.polyval(coeffs, inv_T_v))
                 ax.scatter(
                     inv_T_v * 1000,
                     ln_k,
@@ -2174,23 +2275,26 @@ Linearised: $\ln k = \ln A - \dfrac{E_a}{R} \cdot \dfrac{1}{T}$
                 else:
                     title_ea = f"Eₐ = {Ea_kJ:.1f} kJ/mol (no CI: df = 0)"
                 ax.set_title(f"{cat}\n{title_ea}\nR² = {r2_arr:.4f}")
-                arrh_rows.append(
-                    {
-                        "Catalyst": cat,
-                        "Eₐ (kJ/mol)": round(Ea_kJ, 2),
-                        "± 95% CI Eₐ (kJ/mol, t)": round(Ea_ci, 2) if df_arr >= 1 else "N/A",
-                        "ln A": round(intercept, 3),
-                        "± 95% CI ln A (t)": round(lnA_ci, 3) if df_arr >= 1 else "N/A",
-                        "A": _fmt_sci(A_val),
-                        "R² (Arrhenius)": round(r2_arr, 4),
-                        "n_T": n_T,
-                    }
-                )
+                row = {
+                    "Catalyst": cat,
+                    "Eₐ (kJ/mol)": round(Ea_kJ, 2),
+                    "± 95% CI Eₐ (kJ/mol, t)": round(Ea_ci, 2) if df_arr >= 1 else "N/A",
+                    "ln A": round(intercept, 3),
+                    "± 95% CI ln A (t)": round(lnA_ci, 3) if df_arr >= 1 else "N/A",
+                    "A": _fmt_sci(A_val),
+                    "R² (Arrhenius)": round(r2_arr, 4),
+                    "Fit": "weighted (1/SE²)" if weighted else "unweighted",
+                    "n_T": n_T,
+                }
+                if models_str is not None:
+                    row["Model per temperature"] = models_str
+                arrh_rows.append(row)
             except Exception as e:
                 ax.set_title(f"{cat}\nFit failed: {e}")
-                arrh_rows.append(
-                    {"Catalyst": cat, "Eₐ (kJ/mol)": f"Error: {e}", "n_T": len(k_vals)}
-                )
+                row = {"Catalyst": cat, "Eₐ (kJ/mol)": f"Error: {e}", "n_T": len(k_vals)}
+                if models_str is not None:
+                    row["Model per temperature"] = models_str
+                arrh_rows.append(row)
         fig.tight_layout()
         # FIX (v3.5.1): save PNG *before* st.pyplot/plt.close so the figure
         # object is still alive when we write it into the ZIP archive.
@@ -2216,19 +2320,12 @@ Linearised: $\ln k = \ln A - \dfrac{E_a}{R} \cdot \dfrac{1}{T}$
         )
         with st.expander("📚 Interpretation guide", expanded=False):
             st.markdown("""
-**Eₐ interpretation:**
-- **< 20 kJ/mol** → likely mass-transfer limited
-- **20–40 kJ/mol** → mixed regime
-- **40–80 kJ/mol** → surface-reaction controlled (typical ODS)
-- **> 100 kJ/mol** → possible deactivation artefact
+**⚠️ Note on L-H and Power-Law rate constants:**
 
-**⚠️ Note on composite rate constants:**
-When k is extracted from **L-H** or **Power-Law** models, it is a *composite*
-parameter (e.g. k_LH × K_ads for L-H), not an elementary rate constant.
-The Eₐ obtained therefore represents an *apparent* activation energy that
-includes adsorption enthalpy contributions and cannot be compared directly
-with Eₐ values from pseudo-first-order fits reported in the literature.
-For cross-study comparisons, use **Pseudo-first-order** k values.
+For L-H this tab uses k_LH, the surface-reaction constant. K_ads also changes
+with temperature, so the Eₐ from k_LH is an apparent value and should not be
+compared directly with pseudo-first-order Eₐ. For Power-Law, the units of k
+depend on n; compare k across temperatures only if n is about the same.
 
 **References:**
 - Barghi et al., *ACS Omega* **2025**, 10, 15947. DOI: 10.1021/acsomega.4c06722

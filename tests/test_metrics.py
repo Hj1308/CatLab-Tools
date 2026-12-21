@@ -6,13 +6,16 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import numpy as np
+import pytest
 from scipy import stats as scipy_stats
 
 from catlab.metrics import (
+    R_GAS,
     _C0_both,
     _initial_tof_site,
     _initial_tof_mass,
     _arrhenius_ci,
+    arrhenius_fit,
     c_to_user,
     linear_intercept_check,
 )
@@ -91,6 +94,60 @@ def test_arrhenius_ci_two_points_nan():
     assert df == 0
     assert np.isnan(Ea_ci)
     assert np.isnan(lnA_ci)
+
+
+# ---- arrhenius_fit -----------------------------------------------------
+def test_arrhenius_fit_noise_free_unweighted():
+    T_K = np.array([25.0, 35.0, 45.0, 55.0]) + 273.15
+    A = 1e6
+    k = A * np.exp(-50_000.0 / (R_GAS * T_K))
+    fit = arrhenius_fit(T_K, k)
+    assert fit["weighted"] is False
+    assert np.isclose(fit["Ea_kJ"], 50.0, atol=1e-6)
+    assert np.isclose(fit["lnA"], np.log(A), atol=1e-6)
+
+
+def test_arrhenius_fit_equal_relative_se_matches_unweighted():
+    T_K = np.array([25.0, 35.0, 45.0, 55.0]) + 273.15
+    k = 1e6 * np.exp(-50_000.0 / (R_GAS * T_K))
+    k_se = 0.02 * k
+    unweighted = arrhenius_fit(T_K, k)
+    weighted = arrhenius_fit(T_K, k, k_se=k_se)
+    assert weighted["weighted"] is True
+    assert np.isclose(weighted["Ea_kJ"], unweighted["Ea_kJ"], atol=1e-9)
+
+
+def test_arrhenius_fit_downweights_large_se_outlier():
+    T_K = np.array([25.0, 35.0, 45.0, 55.0, 65.0]) + 273.15
+    k = 1e6 * np.exp(-50_000.0 / (R_GAS * T_K))
+    k_obs = k.copy()
+    k_obs[-1] *= 1.30
+    k_se = 0.02 * k
+    k_se[-1] = 0.50 * k_obs[-1]
+    unweighted = arrhenius_fit(T_K, k_obs)
+    weighted = arrhenius_fit(T_K, k_obs, k_se=k_se)
+    assert weighted["weighted"] is True
+    assert abs(weighted["Ea_kJ"] - 50.0) < abs(unweighted["Ea_kJ"] - 50.0)
+
+
+def test_arrhenius_fit_two_temperatures_no_ci():
+    T_K = np.array([25.0, 60.0]) + 273.15
+    k = 1e6 * np.exp(-50_000.0 / (R_GAS * T_K))
+    fit = arrhenius_fit(T_K, k)
+    assert fit["df"] == 0
+    assert np.isnan(fit["Ea_ci"])
+    assert np.isnan(fit["lnA_ci"])
+    assert np.isfinite(fit["Ea_kJ"])
+
+
+def test_arrhenius_fit_rejects_too_few_or_nonpositive():
+    with pytest.raises(ValueError):
+        arrhenius_fit(np.array([298.15]), np.array([0.01]))
+    T_two = np.array([298.15, 308.15])
+    with pytest.raises(ValueError):
+        arrhenius_fit(T_two, np.array([0.01, 0.0]))
+    with pytest.raises(ValueError):
+        arrhenius_fit(T_two, np.array([0.01, -0.002]))
 
 
 # ---- c_to_user ---------------------------------------------------------
