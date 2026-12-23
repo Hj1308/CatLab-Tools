@@ -240,6 +240,13 @@ class TestTabRemoval:
 
 
 class TestTabTonTof:
+    def test_option_a_puts_initial_tof_before_average(self, app, csv_bytes):
+        _upload_csv(app, csv_bytes)
+        tab = app.tabs[3]
+        table = next(d.value for d in tab.dataframe if "TOF_0 (h⁻¹)" in d.value.columns)
+        cols = list(table.columns)
+        assert cols.index("TOF_0 (h⁻¹)") < cols.index("TOF_avg (h⁻¹)")
+
     def test_option_b_shows_mass_normalized_tof(self, app, csv_bytes):
         _upload_csv(app, csv_bytes)
         app.tabs[3].radio[0].set_value(
@@ -334,6 +341,16 @@ class TestTabResiduals:
         assert r2_before != r2_after
         assert 0.0 <= r2_before <= 1.0
         assert 0.0 <= r2_after <= 1.0
+
+    def test_residual_messages_do_not_overclaim_normality(self, app, csv_bytes):
+        _upload_csv(app, csv_bytes)
+        tab = app.tabs[8]
+        messages = (
+            [m.value for m in tab.info]
+            + [m.value for m in tab.success]
+            + [m.value for m in tab.warning]
+        )
+        assert not any("normally distributed" in m or "No outliers detected" in m for m in messages)
 
 
 class TestTabDOE:
