@@ -1,6 +1,7 @@
 # tests/test_weighted_fit.py
 # Tests for optional SD-weighted nonlinear fitting and SD-column loading.
 import io
+from unittest.mock import MagicMock
 
 import numpy as np
 import pandas as pd
@@ -171,3 +172,46 @@ def test_sd_column_matching_variants(sd_col):
     )
     assert removal_cols == ["Cat-A Removal (%)"]
     assert sd_col not in removal_cols
+
+
+def test_tab1_weighted_fits_all_receive_sigma(monkeypatch):
+    st_mock = MagicMock()
+    st_mock.session_state = {}
+    st_mock.columns.side_effect = lambda n, *a, **k: [
+        MagicMock() for _ in range(n if isinstance(n, int) else len(n))
+    ]
+    st_mock.button.side_effect = lambda label="", *a, **k: "Run" in str(label)
+    st_mock.checkbox.side_effect = lambda label="", *a, **k: "Weight the fit" in str(label)
+    st_mock.multiselect.return_value = []
+    st_mock.slider.return_value = 0.85
+    monkeypatch.setattr(app_ods, "st", st_mock)
+
+    t = np.array([0, 15, 30, 45, 60, 75, 90, 120], dtype=float)
+    rem = np.array([0, 25, 44, 58, 68, 76, 81, 88], dtype=float)
+    sd = np.array([0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0], dtype=float)
+    df = pd.DataFrame({"Time (min)": t, "CatA Removal (%)": rem, "CatA Removal SD (%)": sd})
+    monkeypatch.setattr(
+        app_ods,
+        "_load_kinetic_data",
+        lambda uploaded: (df, "Time (min)", ["CatA Removal (%)"]),
+    )
+    calls = []
+    real_fit = app_ods._fit_nonlinear
+
+    def spy(time, Ct, C0, sigma=None):
+        calls.append(sigma)
+        return real_fit(time, Ct, C0, sigma=sigma)
+
+    monkeypatch.setattr(app_ods, "_fit_nonlinear", spy)
+    cfg = {
+        "C0": 500.0 / 32.06 / 1000.0,
+        "c0_unit": "ppmS",
+        "mw_poll": 184.26,
+        "V_fuel": 0.01,
+        "m_cat": 0.01,
+        "fig_journal": None,
+        "fig_width": "single",
+    }
+    app_ods._tab_kinetics(cfg, object())
+    assert len(calls) >= 3
+    assert all(sigma is not None for sigma in calls)
