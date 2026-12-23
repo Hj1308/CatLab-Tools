@@ -33,6 +33,8 @@
 - Interpretation guide replaces the unsourced Eₐ bands with a note on the L-H k_LH constant and Power-Law units.
 - Tab 1 now shows Akaike weights, lists models with ΔAICc ≤ 2, renames the column to "Selected model", and adds an expander with ΔAICc and Akaike weights for all models.
 - Reworded the mass-normalized TOF description.
+- Renamed user-visible "Best model" wording to "selected model" and added an "Uncertainty" column ("fit SE, single series") to the Tab 1 summary.
+- Show TOF₀ before the stopping-time-dependent average TOF in Tab 4, with an "Average values (depend on the stopping time)" heading above the Option B average charts.
 
 ### Fixed
 - **Value ± SE is rounded per GUM.** `_fmt_pm` printed every mantissa with two
@@ -44,6 +46,7 @@
   Tab 1 tables and in their CSV download now carries the GUM-rounded digits. The
   Tab 8 Arrhenius title uses the same rule via the new `fmt_unc`.
 - Replaced deprecated pandas `ExcelFile.parse` calls with `pd.read_excel` in the ODS workbook reader.
+- Residual diagnostics now use the residual standard error for standardised residuals and replace overconfident normality and outlier messages with wording that reflects the limited power at small n.
 
 ## v3.8.0 (2026-10-02)
 

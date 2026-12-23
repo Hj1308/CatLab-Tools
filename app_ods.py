@@ -305,7 +305,7 @@ def _sidebar_settings():
 
 **t½ (L-H):** t½ = ln(2)/(kLH·K) + C₀/(2·kLH)
 
-**Best model:** selected by AICc (small-sample corrected); over-parameterised
+**Model selection:** selected by AICc (small-sample corrected); over-parameterised
 models (too few points for their parameters) are excluded, but all kinetic
 models including zero-order compete on equal footing.
 
@@ -785,7 +785,7 @@ def _tab_kinetics(cfg, uploaded):
                 if best_all != best_nl:
                     cat_label = col.replace(" Removal (%)", "").strip()
                     st.info(
-                        f"ℹ️ **{cat_label}**: best model changes "
+                        f"ℹ️ **{cat_label}**: selected model changes "
                         f"**{best_all} → {best_nl}** when "
                         f"t = {t_fit_s[-1]:g} min is excluded. "
                         f"Possible saturation — consider excluding it above."
@@ -874,7 +874,7 @@ def _tab_kinetics(cfg, uploaded):
 
     ax.set_xlabel("Time (min)")
     ax.set_ylabel("C (mmol·L⁻¹)")
-    ax.set_title(f"Concentration vs Time — Best Model (AICc){title_note}")
+    ax.set_title(f"Concentration vs Time — Selected Model (AICc){title_note}")
     ax.legend(fontsize=9)
     fig.tight_layout()
     _figure_downloads(fig, cfg, "kinetics_fit")
@@ -882,7 +882,7 @@ def _tab_kinetics(cfg, uploaded):
     plt.close(fig)
 
     # ── Figure 2: Linearized plot per catalyst ────────────────────
-    st.markdown("#### Linearized plots (based on best model)")
+    st.markdown("#### Linearized plots (based on selected model)")
     for ci, col in enumerate(removal_cols):
         if col not in all_results:
             continue
@@ -949,6 +949,7 @@ def _tab_kinetics(cfg, uploaded):
                 {
                     "Catalyst": cat_label,
                     "Selected model": "All fits failed",
+                    "Uncertainty": "fit SE, single series",
                     "Akaike weight": "–",
                     "Models with ΔAICc ≤ 2": "–",
                     "Clamped": "yes" if clamped_per_cat.get(col) else "",
@@ -981,6 +982,7 @@ def _tab_kinetics(cfg, uploaded):
             {
                 "Catalyst": cat_label,
                 "Selected model": best,
+                "Uncertainty": "fit SE, single series",
                 "Akaike weight": f"{best_w:.3f}",
                 "Models with ΔAICc ≤ 2": ", ".join(models_le2),
                 "k": (
@@ -1004,6 +1006,10 @@ def _tab_kinetics(cfg, uploaded):
             }
         )
     st.dataframe(pd.DataFrame(rows), use_container_width=True)
+    st.caption(
+        "± SE is the curve-fit uncertainty of one concentration series. It does not include "
+        "run-to-run variation between replicate experiments."
+    )
 
     with st.expander("All models — ΔAICc and Akaike weight", expanded=False):
         for col, res in all_results.items():
@@ -1046,8 +1052,8 @@ def _tab_kinetics(cfg, uploaded):
             st.caption(
                 f"Points dropped by the auto-saturation rule (removal > "
                 f"{max_frac:.0%} of the last observed removal; tail-truncation "
-                "heuristic, not Simonin's 2016 criterion), and the best-model result "
-                "with vs without that exclusion. Best model = AICc selection, R² shown."
+                "heuristic, not Simonin's 2016 criterion), and the selected-model result "
+                "with vs without that exclusion. Selected model = AICc selection, R² shown."
             )
             det_rows = []
             for col in all_results:
@@ -1077,9 +1083,9 @@ def _tab_kinetics(cfg, uploaded):
                         "Auto-excluded t (min)": ", ".join(f"{x:g}" for x in sorted(excl_pts))
                         if excl_pts
                         else "—",
-                        "Best model WITHOUT excl.": best_without or "—",
+                        "Selected model WITHOUT excl.": best_without or "—",
                         "R² (without)": f"{r2_without:.4f}" if not np.isnan(r2_without) else "—",
-                        "Best model WITH excl.": best_with or "—",
+                        "Selected model WITH excl.": best_with or "—",
                         "R² (with)": f"{r2_with:.4f}" if not np.isnan(r2_with) else "—",
                     }
                 )
@@ -1445,8 +1451,8 @@ def _tab_ton_tof(cfg, uploaded):
         st.markdown("""
 **Definitions (site-based):**
 - **TON** = n_substrate_converted / n_active_sites &nbsp;(dimensionless)
-- **TOF_avg** (min⁻¹) = TON / t_reaction — the average over the whole run, which depends on when the run was stopped
 - **TOF₀** (min⁻¹) = r₀ · V / n_sites — the initial-rate TOF, which does not depend on stopping time
+- **TOF_avg** (min⁻¹) = TON / t_reaction — the average over the whole run, which depends on when the run was stopped
 - **n_active_sites** from direct measurement or BET + ρ_site
         """)
         method_choice = st.radio(
@@ -1557,15 +1563,16 @@ def _tab_ton_tof(cfg, uploaded):
             rows.append(
                 {
                     "Catalyst": cat_label,
+                    "TOF_0 (h⁻¹)": tof0_h_str,
+                    "TOF_0 (min⁻¹)": tof0_str,
+                    "Model (AICc)": model_label,
+                    "TON": round(ton, 3),
+                    "t_end (min)": float(t_rxn),
+                    "TOF_avg (h⁻¹)": f"{tof * 60:.3f}" if not np.isnan(tof) else "N/A",
+                    "TOF_avg (min⁻¹)": f"{tof:.5f}" if not np.isnan(tof) else "N/A",
                     "X_final (%)": round(removal[-1], 1),
                     "n_conv (µmol)": round(n_conv * 1e6, 3),
                     "n_sites (µmol)": round(n_sites_mol * 1e6, 3),
-                    "TON": round(ton, 3),
-                    "TOF_avg (min⁻¹)": f"{tof:.5f}" if not np.isnan(tof) else "N/A",
-                    "TOF_avg (h⁻¹)": f"{tof * 60:.3f}" if not np.isnan(tof) else "N/A",
-                    "Model (AICc)": model_label,
-                    "TOF_0 (min⁻¹)": tof0_str,
-                    "TOF_0 (h⁻¹)": tof0_h_str,
                 }
             )
             if not np.isnan(tof0):
@@ -1719,8 +1726,10 @@ standard in the ODS literature for carbon-based catalysts.
 
             row = {
                 "Catalyst": cat_label,
-                "X_final (%)": round(removal[-1], 1),
-                "n_conv (µmol)": round(n_conv * 1e6, 3),
+                "r₀/m (mmol·g⁻¹·min⁻¹)": r0_m_str,
+                "r₀/S_BET (mmol·m⁻²·min⁻¹)": f"{r0_bet:.6f}" if not np.isnan(r0_bet) else "—",
+                "Model (AICc)": model_label,
+                "t_end (min)": float(t_rxn),
                 "TOF_mass_avg (mmol·g⁻¹·min⁻¹)": f"{tof_mass_mmol:.5f}"
                 if not np.isnan(tof_mass_mmol)
                 else "N/A",
@@ -1730,11 +1739,10 @@ standard in the ODS literature for carbon-based catalysts.
                 "TOF_mass_avg (mmol·g⁻¹·h⁻¹)": f"{tof_mass_mmol * 60:.4f}"
                 if not np.isnan(tof_mass_mmol)
                 else "N/A",
-                "Model (AICc)": model_label,
-                "r₀/m (mmol·g⁻¹·min⁻¹)": r0_m_str,
-                "BET (m²/g)": round(bet_val, 1) if bet_val > 0 else "—",
                 "TOF_BET_avg (mmol·m⁻²·min⁻¹)": f"{tof_bet:.6f}" if not np.isnan(tof_bet) else "—",
-                "r₀/S_BET (mmol·m⁻²·min⁻¹)": f"{r0_bet:.6f}" if not np.isnan(r0_bet) else "—",
+                "X_final (%)": round(removal[-1], 1),
+                "n_conv (µmol)": round(n_conv * 1e6, 3),
+                "BET (m²/g)": round(bet_val, 1) if bet_val > 0 else "—",
             }
             rows.append(row)
             if not np.isnan(r0_m):
@@ -1773,6 +1781,7 @@ standard in the ODS literature for carbon-based catalysts.
             )
 
         # ── Bar charts ────────────────────────────────────────────
+        st.markdown("#### Average values (depend on the stopping time)")
         col_chart1, col_chart2 = st.columns(2)
         with col_chart1:
             mass_rows = [r for r in rows if r["TOF_mass_avg (µmol·g⁻¹·min⁻¹)"] != "N/A"]
@@ -2240,7 +2249,7 @@ Linearised: $\ln k = \ln A - \dfrac{E_a}{R} \cdot \dfrac{1}{T}$
                         "No valid 95% confidence interval can be reported; only the "
                         "point estimate of Eₐ is shown."
                     )
-                if 2 <= n_T < 4:
+                if n_T == 3:
                     st.info(
                         f"Only {n_T} temperatures were used for {cat}: df = n_T − 2 = "
                         f"{df_arr}. The 95 % CI is wide; at least 4 temperatures are recommended."
@@ -2386,7 +2395,7 @@ _Note: with only 5–9 points these tests have low statistical power and are ind
     # FIX U: use number of FREE parameters (N_PARAMS), not len(params) which counts fixed C0
     p_free = N_PARAMS.get(model_choice, 1)
     ddof_use = p_free if (n - p_free) > 0 else 0
-    sigma = np.std(residuals, ddof=ddof_use)
+    sigma = np.sqrt(np.sum(residuals**2) / (n - ddof_use))
     std_resid = residuals / sigma if sigma > 0 else residuals
     col_a, col_b, col_c, col_d = st.columns(4)
     col_a.metric("R²", f"{res['R2']:.4f}")
@@ -2411,16 +2420,25 @@ _Note: with only 5–9 points these tests have low statistical power and are ind
             pass
     if not np.isnan(sw_p):
         if sw_p > 0.05:
-            st.success(
-                f"✅ Shapiro-Wilk: W={sw_stat:.4f}, p={sw_p:.4f} — residuals normally distributed."
+            st.info(
+                f"Shapiro-Wilk: W={sw_stat:.4f}, p={sw_p:.4f} — no evidence against normality "
+                f"(the test has little power with n = {n} points)."
             )
         else:
             st.warning(f"⚠️ Shapiro-Wilk: W={sw_stat:.4f}, p={sw_p:.4f} — deviates from normality.")
     outlier_idx = np.where(np.abs(std_resid) > 2.0)[0]
     if len(outlier_idx) > 0:
-        st.warning(f"⚠️ {len(outlier_idx)} outlier(s) at t = {[t[i] for i in outlier_idx]} min")
+        outlier_times = ", ".join(f"{float(t[i]):g}" for i in outlier_idx)
+        st.warning(
+            f"{len(outlier_idx)} large residual(s) (|z| > 2) at t = {outlier_times} min "
+            "— check these points."
+        )
     else:
-        st.success("✅ No outliers detected.")
+        st.info(
+            f"No residual above |z| = 2. With n = {n} and {ddof_use} fitted parameter(s), "
+            f"|z| cannot exceed {np.sqrt(n - ddof_use):.2f}, so this is not proof that "
+            "there are no outliers."
+        )
     signs = np.sign(residuals)
     runs = 1 + np.sum(signs[:-1] != signs[1:])
     n_pos = np.sum(signs > 0)
@@ -2446,7 +2464,7 @@ _Note: with only 5–9 points these tests have low statistical power and are ind
             color="red",
             s=100,
             zorder=6,
-            label="Outlier (|z|>2)",
+            label="|z| > 2",
         )
         ax1.legend(fontsize=9)
     ax1.set_xlabel("Time (min)")

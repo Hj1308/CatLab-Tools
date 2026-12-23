@@ -67,7 +67,7 @@ Check the journal's own author guidelines before submission.
 
 ## 📐 Kinetic Models (Tab 1)
 
-Best model selected automatically by **AICc** (small-sample corrected AIC) with parsimony rule.
+Model selected automatically by **AICc** (small-sample corrected AIC) with parsimony rule.
 All models fitted by nonlinear least squares with C₀ locked.
 
 | Model | Integrated Rate Law | t½ | Class |
@@ -153,13 +153,17 @@ All models fitted by nonlinear least squares with C₀ locked.
 ### Option A — Metal / Metal Oxide Catalysts (site-based)
 
 ```
+TOF₀ (h⁻¹) = r₀ · V / n_sites (initial rate; independent of the stopping time)
 TON = n_substrate_converted / n_active_sites     (dimensionless)
-TOF (h⁻¹) = TON / t_reaction
+TOF (h⁻¹) = TON / t_reaction     (average TOF)
 ```
 
 Active site density from direct measurement (TPD/TPR/chemisorption) or BET + material-type presets.
 
 ### Option B — Carbon-based / Metal-free Catalysts (mass-normalized)
+
+**r₀/m is the headline value** (initial rate; independent of the stopping time);
+**TOF_mass is the average** over the run.
 
 For graphene-like, N/B-doped carbon and similar materials, defining "active sites" is
 ambiguous. Mass-normalized TOF is the standard in the ODS literature for metal-free catalysts.
