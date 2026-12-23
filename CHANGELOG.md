@@ -27,6 +27,7 @@
   matplotlib 3.7–3.11 and on Python 3.14 (whose pickle rejects the `itertools.count`
   inside categorical-axis units), and CI now runs Python 3.10–3.14.
 - **Tab 11 — Initial rate vs C0 (L-H).** Adds a new tab and `catlab/initial_rate.py` to estimate r0 from early-time no-intercept fits, fit r0 = a·C0/(1+K·C0), and report k·K with k and K only when K is determined.
+- **SD-weighted fits in Tab 1.** Optional `1/SD²` weighting from `Cat-A Removal SD (%)` columns (off by default), with SD error bars, weighted AICc, unweighted R², and an unweighted note in Tabs 4, 8 and 9; a catalyst with a missing or zero SD on a used point is fitted unweighted with a warning.
 
 ### Changed
 - Arrhenius tab now defaults to Pseudo-first-order and reports Eₐ as "N/A — mixed models" when Best (AICc) selects different models at different temperatures.

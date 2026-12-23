@@ -148,6 +148,24 @@ All models fitted by nonlinear least squares with C₀ locked.
 
 ---
 
+## Weighted fit with SD (Tab 1)
+
+Supply optional SD columns next to the removal columns, named
+`"Cat-A Removal (%)"` and `"Cat-A Removal SD (%)"`; the SD is in removal percentage
+points.
+
+- Weights are `1/SD²` and relative (`absolute_sigma=False`), so only the ratios
+  between SDs matter.
+- AICc uses weighted residuals; R² is unweighted. Do not compare the AICc of a
+  weighted fit with that of an unweighted fit.
+- Weighting is off by default. A catalyst with a missing or zero SD on a used point
+  is fitted unweighted, with a warning.
+- Enter SD, not standard error. SDs from 2-3 replicates are themselves very
+  uncertain, so report both fits if they differ.
+- Only Tab 1 is weighted; fits in the other tabs are unweighted.
+
+---
+
 ## ⚗️ TOF / TON (Tab 4)
 
 ### Option A — Metal / Metal Oxide Catalysts (site-based)

@@ -13,7 +13,7 @@ import pandas as pd
 import pytest
 from streamlit.testing.v1 import AppTest
 
-from catlab.kinetics_engine import MODEL_NAMES, _lh_model
+from catlab.kinetics_engine import MODEL_NAMES, _best_model, _fit_nonlinear, _fmt_pm, _lh_model
 from tests.synthetic_data import SYNTHETIC_REMOVAL, T_SPARSE
 
 pytestmark = pytest.mark.ui
@@ -195,6 +195,119 @@ class TestTabKinetics:
         summary = _summary(app)
         assert summary is not None
         assert "n (fitted)" in summary.columns
+
+
+def _frame_with_sd(cat_a_sd=None, cat_b_sd=None):
+    frame = _kinetic_frame()
+    if cat_a_sd is not None:
+        frame["CatA Removal SD (%)"] = cat_a_sd
+    if cat_b_sd is not None:
+        frame["CatB Removal SD (%)"] = cat_b_sd
+    return frame
+
+
+def _upload_frame(app, frame):
+    return _upload_csv(app, frame.to_csv(index=False).encode("utf-8"))
+
+
+def _run_weighted(app):
+    app.tabs[0].checkbox(key="weight_by_sd").set_value(True)
+    return _run_analysis(app)
+
+
+class TestTabKineticsWeightedFit:
+    def test_sd_columns_no_extra_catalyst_checkbox_off_and_on_runs(self, app):
+        frame = _frame_with_sd(
+            [0.5, 1.0, 1.0, 1.5, 1.5, 2.0, 2.0],
+            [0.5, 1.0, 1.0, 1.5, 1.5, 2.0, 2.0],
+        )
+        _upload_frame(app, frame)
+        tab = app.tabs[0]
+        checkbox = tab.checkbox(key="weight_by_sd")
+        assert checkbox.value is False
+        _run_analysis(app)
+        summary = _summary(app)
+        assert list(summary["Catalyst"]) == ["CatA", "CatB"]
+        assert "Fit weighting" not in summary.columns
+        _run_weighted(app)
+        assert not app.exception
+        summary = _summary(app)
+        assert "Fit weighting" in summary.columns
+        assert set(summary["Fit weighting"]) == {"1/SD²"}
+
+    def test_no_checkbox_without_sd_columns(self, app, csv_bytes):
+        _upload_csv(app, csv_bytes)
+        assert "Weight the fit by 1/SD²" not in [str(c.label) for c in app.tabs[0].checkbox]
+        assert not any(c.key == "weight_by_sd" for c in app.tabs[0].checkbox)
+
+    def test_zero_sd_on_used_point_warns_and_fits_unweighted(self, app):
+        frame = _frame_with_sd(
+            [0.5, 1.0, 1.0, 0.0, 1.5, 2.0, 2.0],
+            [0.5, 1.0, 1.0, 1.5, 1.5, 2.0, 2.0],
+        )
+        _upload_frame(app, frame)
+        _run_weighted(app)
+        assert not app.exception
+        warnings = [w.value for w in app.tabs[0].warning]
+        assert any("CatA" in w and "unweighted" in w for w in warnings)
+        summary = _summary(app).set_index("Catalyst")
+        assert summary.loc["CatA", "Fit weighting"] == "none"
+        assert summary.loc["CatB", "Fit weighting"] == "1/SD²"
+
+    def test_excluding_point_weighted_on_keeps_point_count(self, app):
+        frame = _frame_with_sd(
+            [0.5, 1.0, 1.0, 1.5, 1.5, 2.0, 2.0],
+            [0.5, 1.0, 1.0, 1.5, 1.5, 2.0, 2.0],
+        )
+        _upload_frame(app, frame)
+        app.tabs[0].multiselect(key="excl_CatA Removal (%)").select("t = 15 min")
+        _run_weighted(app)
+        assert not app.exception
+        captions = [c.value for c in app.tabs[0].caption]
+        match = re.search(r"CatA: (\d+) points used \(1 excluded\)", "\n".join(captions))
+        assert match is not None
+        assert int(match.group(1)) == len(TIME) - 1 - 1
+
+    def test_middle_excluded_k_matches_direct_fit_with_aligned_sigma(self, app):
+        sd_a = [0.7, 2.5, 0.4, 3.1, 0.9, 4.2, 1.3]
+        frame = _frame_with_sd(sd_a, None)
+        _upload_frame(app, frame)
+        app.tabs[0].multiselect(key="excl_CatA Removal (%)").select("t = 45 min")
+        _run_weighted(app)
+        assert not app.exception
+        summary = _summary(app).set_index("Catalyst")
+        selected = summary.loc["CatA", "Selected model"]
+        c0 = 500.0 / 32.06 / 1000.0
+        t_arr = np.array(TIME, dtype=float)
+        rem_arr = np.array(CAT_A, dtype=float)
+        sd_arr = np.array(sd_a, dtype=float)
+        keep = t_arr != 45.0
+        t_fit = t_arr[keep]
+        Ct_fit = c0 * (1.0 - rem_arr[keep] / 100.0)
+        sigma = c0 * sd_arr[keep] / 100.0
+        direct = _fit_nonlinear(t_fit, Ct_fit, c0, sigma=sigma)
+        assert _best_model(direct, MODEL_NAMES) == selected
+        assert summary.loc["CatA", "k"] == _fmt_pm(direct[selected]["k"], direct[selected]["k_se"])
+
+    def test_auto_saturation_missing_last_sd_fits_unweighted_with_warning(self, app):
+        frame = pd.DataFrame(
+            {
+                "Time (min)": [0, 15, 30, 45, 60, 75, 90, 120],
+                "CatA Removal (%)": [0, 25, 44, 58, 68, 76, 81, 88],
+                "CatA Removal SD (%)": [0.5, 1.0, 1.0, 1.5, 1.5, 2.0, 2.0, np.nan],
+            }
+        )
+        _upload_frame(app, frame)
+        _run_weighted(app)
+        tab = app.tabs[0]
+        [s for s in tab.slider if "fractional" in str(s.label).lower()][0].set_value(0.85)
+        _run_analysis(app)
+        tab = app.tabs[0]
+        assert not app.exception
+        warnings = [w.value for w in tab.warning]
+        assert any("CatA" in w and "unweighted" in w for w in warnings)
+        summary = _summary(app).set_index("Catalyst")
+        assert summary.loc["CatA", "Fit weighting"] == "none"
 
 
 # ================================================================
