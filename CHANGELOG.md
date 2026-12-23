@@ -49,6 +49,7 @@
   Tab 8 Arrhenius title uses the same rule via the new `fmt_unc`.
 - Replaced deprecated pandas `ExcelFile.parse` calls with `pd.read_excel` in the ODS workbook reader.
 - Residual diagnostics now use the residual standard error for standardised residuals and replace overconfident normality and outlier messages with wording that reflects the limited power at small n.
+- **Blank cells no longer shift rows or crash tabs.** Tab 9 (blank removal) and other tabs (blank time) could show wrong values without a message; Tabs 1-4 and 8 could stop with an exception on blank cells. Each catalyst is now paired with its own finite time/removal rows, blank or text cells are reported with the column and row count, and replicate rows at the last time stay aligned in the Tab 1 saturation check.
 
 ## v3.8.0 (2026-10-02)
 

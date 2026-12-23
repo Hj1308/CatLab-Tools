@@ -184,12 +184,37 @@ def sd_column_for(df, removal_col):
     return None
 
 
-def _removal_sd_array(df, removal_col, sd_col, n_rows):
+def _removal_sd_array(df, sd_col, keep):
     if sd_col is None:
         return None
-    mask = df[removal_col].notna()
-    values = pd.to_numeric(df.loc[mask, sd_col], errors="coerce").values[:n_rows]
+    values = pd.to_numeric(df.loc[keep, sd_col], errors="coerce").values
     return np.asarray(values, dtype=float)
+
+
+def _paired_series(df, time_col, col):
+    t_num = pd.to_numeric(df[time_col], errors="coerce")
+    r_num = pd.to_numeric(df[col], errors="coerce")
+    keep = np.isfinite(t_num) & np.isfinite(r_num)
+    return t_num[keep].to_numpy(dtype=float), r_num[keep].to_numpy(dtype=float), keep
+
+
+END_TIME_NOTE = (
+    "⚠️ The last valid time differs between catalysts, so their final removal values "
+    "are not directly comparable."
+)
+
+
+def _paired_by_catalyst(df, time_col, removal_cols):
+    paired = {}
+    active_cols = []
+    for col in removal_cols:
+        t_col, removal, keep = _paired_series(df, time_col, col)
+        if len(t_col) == 0:
+            st.warning(f"⚠️ {col}: no valid (time, removal) rows — skipped.")
+            continue
+        paired[col] = (t_col, removal, keep)
+        active_cols.append(col)
+    return paired, active_cols
 
 
 # -- FIX I: Centralised data loader ------------------------------
@@ -247,6 +272,28 @@ def _load_kinetic_data(uploaded):
             "⚠️ SD column(s) matching no catalyst column ignored: "
             + ", ".join(str(c) for c in unmatched_sd)
         )
+    numeric_cols = [time_col] + removal_cols
+    nonempty_masks = {}
+    numeric_ok = {}
+    values_present = pd.Series(False, index=df.index)
+    for col in numeric_cols:
+        raw = df[col]
+        nonempty = raw.notna() & raw.astype(str).str.strip().ne("")
+        nonempty_masks[col] = nonempty
+        numeric_ok[col] = np.isfinite(pd.to_numeric(raw, errors="coerce"))
+        values_present = values_present | nonempty
+    ignored_counts = {}
+    for col in numeric_cols:
+        blank_in_partial = (~nonempty_masks[col]) & values_present
+        text_bad = nonempty_masks[col] & ~numeric_ok[col]
+        count = int((blank_in_partial | text_bad).sum())
+        if count:
+            ignored_counts[col] = count
+    if ignored_counts:
+        details = ", ".join(
+            f"{col}: {count} row(s) ignored" for col, count in ignored_counts.items()
+        )
+        st.warning(f"⚠️ Non-numeric or missing time/removal values ignored — {details}.")
     return df, time_col, removal_cols
 
 
@@ -601,12 +648,25 @@ def _tab_kinetics(cfg, uploaded):
     df, time_col, removal_cols = _load_kinetic_data(uploaded)
     if df is None:
         return
-    t_raw = df[time_col].dropna().values.astype(float)
     C0 = cfg["C0"]
     c0_unit = cfg["c0_unit"]
     if C0 is None:
         st.error("C₀ conversion failed.")
         return
+    paired, active_cols = _paired_by_catalyst(df, time_col, removal_cols)
+    removal_cols = active_cols
+    if not removal_cols:
+        return
+    any_keep = pd.Series(False, index=df.index)
+    for col in removal_cols:
+        any_keep = any_keep | paired[col][2]
+    t_union_vals = []
+    for val in pd.to_numeric(df.loc[any_keep, time_col], errors="coerce"):
+        if np.isfinite(val) and float(val) not in t_union_vals:
+            t_union_vals.append(float(val))
+    t_raw = np.asarray(t_union_vals, dtype=float)
+    has_t0_per_cat = {col: bool(np.any(paired[col][0] == 0.0)) for col in removal_cols}
+    all_have_t0 = all(has_t0_per_cat.values())
     sd_cols_for_cat = {col: sd_column_for(df, col) for col in removal_cols}
     has_any_sd = any(sd_col is not None for sd_col in sd_cols_for_cat.values())
 
@@ -614,20 +674,19 @@ def _tab_kinetics(cfg, uploaded):
     st.markdown("---")
     st.subheader("⚙️ Data Preparation")
 
-    has_t0 = np.any(t_raw == 0)
     add_t0 = st.checkbox(
         "Auto-add t=0 point (Removal=0%, C=C₀)",
-        value=(not has_t0),
+        value=(not all_have_t0),
         help="Adds the (t=0, C₀) point to plots and tables. C₀ is already locked "
         "in every model, so this point is fitted exactly by construction and "
         "is NOT counted in n, R², AICc or the residual statistics.",
     )
-    if add_t0 and not has_t0:
+    if add_t0 and not all_have_t0:
         st.info(
             "✅ t=0 will be shown for all catalysts (display only — C₀ is locked, "
             "so it does not change the fit or its statistics)."
         )
-    elif add_t0 and has_t0:
+    elif add_t0 and all_have_t0:
         st.info("ℹ️ t=0 already present — no duplication.")
     weight_by_sd = False
     if has_any_sd:
@@ -700,6 +759,7 @@ def _tab_kinetics(cfg, uploaded):
     weighted_per_cat = {}
     sd_full_per_cat = {}
     sd_pre_per_cat = {}
+    sigma_fit_per_cat = {}
 
     # Auto-saturation: user-adjustable tail-truncation heuristic (NOT Simonin's
     # 2016 criterion — see the slider help and _auto_saturation_exclusions).
@@ -723,13 +783,13 @@ def _tab_kinetics(cfg, uploaded):
         st.info("ℹ️ max fractional uptake = 1.0 disables auto-saturation exclusion (default).")
 
     for col in removal_cols:
-        removal_raw = df[col].dropna().values[: len(t_raw)].astype(float)
+        t_col, removal_raw, keep_series = paired[col]
         sd_col = sd_cols_for_cat.get(col)
-        sd_raw = _removal_sd_array(df, col, sd_col, len(t_raw))
+        sd_raw = _removal_sd_array(df, sd_col, keep_series)
         sd_full_per_cat[col] = sd_raw
         excl_times = excl_per_cat[col]
-        keep_mask = np.array([ti not in excl_times for ti in t_raw])
-        t_keep = t_raw[keep_mask]
+        keep_mask = np.array([ti not in excl_times for ti in t_col])
+        t_keep = t_col[keep_mask]
         rem_keep = removal_raw[keep_mask]
         sd_pre_excl = sd_raw[keep_mask] if sd_raw is not None else None
         sd_keep = sd_pre_excl
@@ -796,7 +856,7 @@ def _tab_kinetics(cfg, uploaded):
         Ct_keep = C0 * (1 - rem_keep / 100.0)
         sigma_keep = C0 * sd_keep / 100.0 if weighted else None
 
-        if add_t0 and not has_t0:
+        if add_t0 and not has_t0_per_cat.get(col, False):
             t_fit = np.concatenate(([0.0], t_keep))
             Ct_fit = np.concatenate(([C0], Ct_keep))
             sigma_fit = np.concatenate(([np.nan], sigma_keep)) if weighted else None
@@ -804,6 +864,7 @@ def _tab_kinetics(cfg, uploaded):
             t_fit = t_keep
             Ct_fit = Ct_keep
             sigma_fit = sigma_keep
+        sigma_fit_per_cat[col] = sigma_fit if weighted else None
 
         if len(t_fit) < 2:
             st.error(
@@ -850,28 +911,29 @@ def _tab_kinetics(cfg, uploaded):
             if col not in all_results:
                 continue
             t_fit_s = t_fit_per_cat[col]
+            Ct_fit_s = Ct_fit_per_cat[col]
+            sigma_fit_s = sigma_fit_per_cat.get(col)
             excl_times = excl_per_cat[col]
             if len(t_fit_s) >= 4 and not excl_times:
-                removal_raw = df[col].dropna().values[: len(t_raw)].astype(float)
-                t_nl_raw = t_fit_s[t_fit_s > 0][:-1]  # all non-zero points except last
+                last_time = float(np.max(t_fit_s))
+                mask_nl = (t_fit_s > 0.0) & (t_fit_s < last_time)
+                t_nl_raw = t_fit_s[mask_nl]
                 if len(t_nl_raw) < 2:
                     continue
-                keep_nl = np.array([ti in set(t_nl_raw.tolist()) for ti in t_raw])
-                Ct_nl = C0 * (1 - removal_raw[keep_nl] / 100.0)
-                if add_t0 and not has_t0:
+                Ct_nl = Ct_fit_s[mask_nl]
+                sigma_nl_base = sigma_fit_s[mask_nl] if sigma_fit_s is not None else None
+                if add_t0 and not has_t0_per_cat.get(col, False):
                     t_nl2 = np.concatenate(([0.0], t_nl_raw))
                     Ct_nl2 = np.concatenate(([C0], Ct_nl))
                     if weighted_per_cat.get(col):
-                        sigma_nl = np.concatenate(
-                            ([np.nan], C0 * sd_full_per_cat[col][keep_nl] / 100.0)
-                        )
+                        sigma_nl = np.concatenate(([np.nan], sigma_nl_base))
                     else:
                         sigma_nl = None
                 else:
                     t_nl2 = t_nl_raw
                     Ct_nl2 = Ct_nl
                     if weighted_per_cat.get(col):
-                        sigma_nl = C0 * sd_full_per_cat[col][keep_nl] / 100.0
+                        sigma_nl = sigma_nl_base
                     else:
                         sigma_nl = None
                 if len(t_nl2) < 3:
@@ -904,9 +966,9 @@ def _tab_kinetics(cfg, uploaded):
     with st.expander("📋 Raw data table", expanded=False):
         initial_data = []
         for col in removal_cols:
-            removal_raw2 = df[col].dropna().values[: len(t_raw)].astype(float)
+            t_col, rem_col = paired[col][0], paired[col][1]
             cat_label2 = col.replace(" Removal (%)", "").strip()
-            for ti, rem in zip(t_raw, removal_raw2):
+            for ti, rem in zip(t_col, rem_col):
                 C_t = C0 * (1 - rem / 100.0)
                 row = {
                     "Catalyst": cat_label2,
@@ -924,22 +986,23 @@ def _tab_kinetics(cfg, uploaded):
             "⬇️ Download raw data table (CSV)", csv_raw, "ods_raw_data.csv", "text/csv"
         )
 
-    t_fine = np.linspace(0, t_raw.max(), 300)
-    title_note = " [t=0 added]" if (add_t0 and not has_t0) else ""
+    t_fine = np.linspace(0, max(float(np.max(paired[col][0])) for col in removal_cols), 300)
+    any_t0_added = any(add_t0 and not has_t0_per_cat.get(col, False) for col in removal_cols)
+    title_note = " [t=0 added]" if any_t0_added else ""
 
     # ── Figure 1: C vs t (mmol/L) ────────────────────────────────
     fig, ax = plt.subplots(figsize=(8, 5))
     for ci, col in enumerate(removal_cols):
         if col not in all_results:
             continue
-        removal_raw = df[col].dropna().values[: len(t_raw)].astype(float)
+        t_col, removal_raw = paired[col][0], paired[col][1]
         sd_raw = sd_full_per_cat.get(col)
         excl_times = excl_per_cat[col]
         color = COLORS[ci % len(COLORS)]
         marker = MARKERS[ci % len(MARKERS)]
         cat_label = col.replace(" Removal (%)", "").strip()
 
-        for j, (ti, ri) in enumerate(zip(t_raw, removal_raw)):
+        for j, (ti, ri) in enumerate(zip(t_col, removal_raw)):
             Ct_i = C0 * (1 - ri / 100.0)
             yerr = None
             if (
@@ -987,7 +1050,7 @@ def _tab_kinetics(cfg, uploaded):
                 )
             else:
                 ax.plot(ti, Ct_i * 1000, marker, color=color, markersize=7, zorder=5)
-        if add_t0 and not has_t0:
+        if add_t0 and not has_t0_per_cat.get(col, False):
             ax.plot(
                 0,
                 C0 * 1000,
@@ -1107,7 +1170,7 @@ def _tab_kinetics(cfg, uploaded):
             notes.append("⚠️ t½ < first data point")
         if excl:
             notes.append(f"excl: {', '.join(f'{x:g}' for x in sorted(excl))} min")
-        if add_t0 and not has_t0:
+        if add_t0 and not has_t0_per_cat.get(col, False):
             notes.append("t=0 added")
         if br.get("at_bound"):
             notes.append(f"⚠️ {'; '.join(br['at_bound'])} (SE not valid)")
@@ -1221,7 +1284,7 @@ def _tab_kinetics(cfg, uploaded):
                         if weighted and sd_pre_per_cat.get(col) is not None
                         else None
                     )
-                    if add_t0 and not has_t0:
+                    if add_t0 and not has_t0_per_cat.get(col, False):
                         t_pre_fit = np.concatenate(([0.0], t_pre))
                         Ct_pre_fit = np.concatenate(([C0], Ct_pre))
                         if weighted:
@@ -1312,22 +1375,22 @@ def _tab_kinetics(cfg, uploaded):
         zf.writestr("fitting_summary.csv", csv_buf.getvalue())
         fig2, ax2 = plt.subplots(figsize=(8, 5))
         for ci, (col, res) in enumerate(all_results.items()):
-            removal_raw = df[col].dropna().values[: len(t_raw)].astype(float)
+            t_col, removal_raw = paired[col][0], paired[col][1]
             color = COLORS[ci % len(COLORS)]
             cat_label = col.replace(" Removal (%)", "").strip()
             Ct_all = C0 * (1 - removal_raw / 100.0)
             marker = MARKERS[ci % len(MARKERS)]
             sd_raw = sd_full_per_cat.get(col)
-            sd_vals = sd_raw[: len(t_raw)] if sd_raw is not None else None
+            sd_vals = sd_raw if sd_raw is not None else None
             valid = (
                 np.isfinite(sd_vals) & (sd_vals >= 0.0)
                 if sd_vals is not None
-                else np.zeros(len(t_raw), dtype=bool)
+                else np.zeros(len(t_col), dtype=bool)
             )
             if np.any(valid):
                 err = C0 * sd_vals[valid] / 100.0 * 1000.0
                 ax2.errorbar(
-                    t_raw[valid],
+                    t_col[valid],
                     Ct_all[valid] * 1000,
                     yerr=err,
                     fmt=marker,
@@ -1336,9 +1399,9 @@ def _tab_kinetics(cfg, uploaded):
                     capsize=3,
                 )
                 if np.any(~valid):
-                    ax2.plot(t_raw[~valid], Ct_all[~valid] * 1000, marker, color=color)
+                    ax2.plot(t_col[~valid], Ct_all[~valid] * 1000, marker, color=color)
             else:
-                ax2.plot(t_raw, Ct_all * 1000, marker, color=color, label=cat_label)
+                ax2.plot(t_col, Ct_all * 1000, marker, color=color, label=cat_label)
             best = _best_model(res, model_names)
             if best is None:
                 continue
@@ -1369,10 +1432,13 @@ def _tab_linearization(cfg, uploaded):
     df, time_col, removal_cols = _load_kinetic_data(uploaded)
     if df is None:
         return
-    t = df[time_col].dropna().values.astype(float)
     C0 = cfg["C0"]
     if C0 is None:
         st.error("C₀ conversion failed.")
+        return
+    paired, active_cols = _paired_by_catalyst(df, time_col, removal_cols)
+    removal_cols = active_cols
+    if not removal_cols:
         return
 
     # Four classical linearized forms
@@ -1405,13 +1471,13 @@ def _tab_linearization(cfg, uploaded):
         st.markdown(f"### {model_title}")
         fig, ax = plt.subplots(figsize=(8, 4))
         for ci, col in enumerate(removal_cols):
-            removal = df[col].dropna().values[: len(t)].astype(float)
+            t_col, removal = paired[col][0], paired[col][1]
             Ct = C0 * (1 - removal / 100.0)
             color = COLORS[ci % len(COLORS)]
             marker = MARKERS[ci % len(MARKERS)]
             cat_label = col.replace(" Removal (%)", "").strip()
             try:
-                x_vals, y_vals = transform(t, Ct)
+                x_vals, y_vals = transform(t_col, Ct)
                 if len(x_vals) < 2:
                     continue
                 ax.scatter(
@@ -1456,11 +1522,11 @@ def _tab_linearization(cfg, uploaded):
         ("Pseudo-second-order", lambda t_, Ct: (t_[Ct > 0], 1.0 / Ct[Ct > 0]), 1.0 / C0),
     ]
     for col in removal_cols:
-        removal = df[col].dropna().values[: len(t)].astype(float)
+        t_col, removal = paired[col][0], paired[col][1]
         Ct = C0 * (1 - removal / 100.0)
         cat_label = col.replace(" Removal (%)", "").strip()
-        keep = ~_anchor_mask(t, Ct, C0)
-        t_nl = t[keep]
+        keep = ~_anchor_mask(t_col, Ct, C0)
+        t_nl = t_col[keep]
         Ct_nl = Ct[keep]
         if len(t_nl) < 3:
             continue
@@ -1527,12 +1593,19 @@ def _tab_removal(cfg, uploaded):
     df, time_col, removal_cols = _load_kinetic_data(uploaded)
     if df is None:
         return
-    t = df[time_col].dropna().values.astype(float)
+    paired, active_cols = _paired_by_catalyst(df, time_col, removal_cols)
+    removal_cols = active_cols
+    if not removal_cols:
+        return
     fig, ax = plt.subplots(figsize=(8, 5))
     for ci, col in enumerate(removal_cols):
-        removal = df[col].dropna().values[: len(t)].astype(float)
+        t_col, removal = paired[col][0], paired[col][1]
         ax.plot(
-            t, removal, MARKERS[ci % len(MARKERS)] + "-", color=COLORS[ci % len(COLORS)], label=col
+            t_col,
+            removal,
+            MARKERS[ci % len(MARKERS)] + "-",
+            color=COLORS[ci % len(COLORS)],
+            label=col,
         )
     ax.set_xlabel("Time (min)")
     ax.set_ylabel("Desulfurization efficiency (%)")
@@ -1546,17 +1619,25 @@ def _tab_removal(cfg, uploaded):
     fig2, ax2 = plt.subplots(figsize=(6, 4))
     final_removals = []
     labels = []
-    for col in removal_cols:
-        removal = df[col].dropna().values[: len(t)].astype(float)
+    end_times = [float(paired[col][0][-1]) for col in removal_cols]
+    same_end = len(set(end_times)) == 1
+    for col, t_end in zip(removal_cols, end_times):
+        removal = paired[col][1]
         final_removals.append(removal[-1])
-        labels.append(col.replace(" Removal (%)", "").strip())
+        label = col.replace(" Removal (%)", "").strip()
+        labels.append(label if same_end else f"{label}\n({t_end:g} min)")
+    if not same_end:
+        st.caption(END_TIME_NOTE)
     bars = ax2.bar(
         labels, final_removals, color=COLORS[: len(labels)], edgecolor="black", linewidth=0.8
     )
     ax2.bar_label(bars, fmt="%.1f%%", padding=2, fontsize=10)
     ax2.set_ylabel("Desulfurization efficiency (%)")
     ax2.set_ylim(0, 115)
-    ax2.set_title(f"Desulfurization efficiency at t = {t[-1]:.0f} min")
+    if same_end:
+        ax2.set_title(f"Desulfurization efficiency at t = {end_times[0]:.0f} min")
+    else:
+        ax2.set_title("Desulfurization efficiency at the last valid time of each catalyst")
     fig2.tight_layout()
     _figure_downloads(fig2, cfg, "removal_bar")
     st.pyplot(fig2)
@@ -1610,12 +1691,15 @@ def _tab_ton_tof(cfg, uploaded):
         return
     if any(sd_column_for(df, col) is not None for col in removal_cols):
         st.caption("SD columns are present, but the fits in this tab are unweighted.")
-    t = df[time_col].dropna().values.astype(float)
     C0 = cfg["C0"]
     V = cfg["V_fuel"]
     m = cfg["m_cat"]
     if C0 is None:
         st.error("C₀ conversion failed.")
+        return
+    paired, active_cols = _paired_by_catalyst(df, time_col, removal_cols)
+    removal_cols = active_cols
+    if not removal_cols:
         return
     model_names = MODEL_NAMES
 
@@ -1720,16 +1804,16 @@ def _tab_ton_tof(cfg, uploaded):
         rows = []
         chart_data = []
         for col in removal_cols:
-            removal = df[col].dropna().values[: len(t)].astype(float)
+            t_col, removal = paired[col][0], paired[col][1]
             cat_label = col.replace(" Removal (%)", "").strip()
             X_final = removal[-1] / 100.0
             n_conv = C0 * V * X_final
-            t_rxn = t[-1]
+            t_rxn = t_col[-1]
             ton = n_conv / n_sites_mol
             tof = ton / t_rxn if t_rxn > 0 else float("nan")
 
             Ct = C0 * (1 - removal / 100.0)
-            res = _fit_nonlinear(t, Ct, C0)
+            res = _fit_nonlinear(t_col, Ct, C0)
             best = _best_model(res, model_names)
             r0 = res[best].get("r0") if (best and res[best].get("converged", True)) else None
             tof0 = _initial_tof_site(r0, V, n_sites_mol)
@@ -1878,18 +1962,18 @@ standard in the ODS literature for carbon-based catalysts.
         rows = []
         chart_data = []
         for col in removal_cols:
-            removal = df[col].dropna().values[: len(t)].astype(float)
+            t_col, removal = paired[col][0], paired[col][1]
             cat_label = col.replace(" Removal (%)", "").strip()
             X_final = removal[-1] / 100.0
             n_conv = C0 * V * X_final  # mol
-            t_rxn = t[-1]  # min
+            t_rxn = t_col[-1]  # min
 
             # TOF_mass = n_conv (mmol) / (m_cat(g) × t(min))
             tof_mass_mmol = (n_conv * 1000) / (m * t_rxn) if (m > 0 and t_rxn > 0) else float("nan")
 
             # Initial-rate per gram catalyst, from the AICc-selected fit
             Ct = C0 * (1 - removal / 100.0)
-            res = _fit_nonlinear(t, Ct, C0)
+            res = _fit_nonlinear(t_col, Ct, C0)
             best = _best_model(res, model_names)
             r0 = res[best].get("r0") if (best and res[best].get("converged", True)) else None
             r0_m = _initial_tof_mass(r0, V, m)
@@ -2146,17 +2230,22 @@ def _tab_oxidant_efficiency(cfg, uploaded):
     df, time_col, removal_cols = _load_kinetic_data(uploaded)
     if df is None:
         return
-    t = df[time_col].dropna().values.astype(float)
     C0 = cfg["C0"]
     V = cfg["V_fuel"]
     O_S = cfg["O_S"]
     if C0 is None:
         st.error("C₀ conversion failed.")
         return
+    paired, active_cols = _paired_by_catalyst(df, time_col, removal_cols)
+    removal_cols = active_cols
+    if not removal_cols:
+        return
+    if len({float(paired[col][0][-1]) for col in removal_cols}) > 1:
+        st.caption(END_TIME_NOTE)
     n_H2O2_initial = O_S * C0 * V
     rows = []
     for col in removal_cols:
-        removal = df[col].dropna().values[: len(t)].astype(float)
+        removal = paired[col][1]
         n_DBT_removed = C0 * V * (removal[-1] / 100.0)
         if "Yes" in measure_h2o2:
             safe_key = f"h2o2_{col.replace(' ', '_').replace('(', '').replace(')', '')}"
@@ -2332,16 +2421,16 @@ Linearised: $\ln k = \ln A - \dfrac{E_a}{R} \cdot \dfrac{1}{T}$
                 continue
             if any(sd_column_for(df, col) is not None for col in removal_cols):
                 sd_present = True
-            t = df[time_col].dropna().values.astype(float)
             T_K = T_C + 273.15
             if catalyst_names_all is None:
                 catalyst_names_all = removal_cols
+            paired, removal_cols = _paired_by_catalyst(df, time_col, removal_cols)
             cat_k = {}
             chosen_this_T = {}
             for col in removal_cols:
-                removal = df[col].dropna().values[: len(t)].astype(float)
+                t_col, removal = paired[col][0], paired[col][1]
                 Ct = C0 * (1 - removal / 100.0)
-                res = _fit_nonlinear(t, Ct, C0)
+                res = _fit_nonlinear(t_col, Ct, C0)
                 chosen = (
                     _best_model(res, model_names)
                     if model_choice_arr == best_choice
@@ -2553,7 +2642,6 @@ _Note: with only 5–9 points these tests have low statistical power and are ind
         return
     if any(sd_column_for(df, col) is not None for col in removal_cols):
         st.caption("SD columns are present, but the fits in this tab are unweighted.")
-    t = df[time_col].dropna().values.astype(float)
     C0 = cfg["C0"]
     if C0 is None:
         st.error("C₀ conversion failed.")
@@ -2564,17 +2652,20 @@ _Note: with only 5–9 points these tests have low statistical power and are ind
         cat_choice = st.selectbox("Select catalyst", removal_cols, key="resid_cat")
     with col2:
         model_choice = st.selectbox("Select model", model_names, key="resid_model")
-    removal = df[cat_choice].dropna().values[: len(t)].astype(float)
+    paired, active_cols = _paired_by_catalyst(df, time_col, [cat_choice])
+    if not active_cols:
+        return
+    t, removal = paired[cat_choice][0], paired[cat_choice][1]
     Ct_obs = C0 * (1 - removal / 100.0)
     # The (t=0, C0) anchor has zero residual by construction (C0 is locked);
     # keeping it would bias sigma, Shapiro-Wilk and the runs test.
-    informative = ~_anchor_mask(t[: len(Ct_obs)], Ct_obs, C0)
+    informative = ~_anchor_mask(t, Ct_obs, C0)
     if not informative.all():
         st.caption(
             "t = 0 (C = C₀) is excluded from the residual statistics: "
             "C₀ is locked, so every model fits it exactly."
         )
-    t = t[: len(Ct_obs)][informative]
+    t = t[informative]
     Ct_obs = Ct_obs[informative]
     all_res = _fit_nonlinear(t, Ct_obs, C0)
     res = all_res[model_choice]
