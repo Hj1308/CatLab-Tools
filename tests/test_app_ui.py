@@ -13,7 +13,7 @@ import pandas as pd
 import pytest
 from streamlit.testing.v1 import AppTest
 
-from catlab.kinetics_engine import MODEL_NAMES
+from catlab.kinetics_engine import MODEL_NAMES, _lh_model
 from tests.synthetic_data import SYNTHETIC_REMOVAL, T_SPARSE
 
 pytestmark = pytest.mark.ui
@@ -65,8 +65,8 @@ def _upload_xlsx(app, data):
 
 
 class TestSmoke:
-    def test_app_loads_with_ten_tabs(self, app):
-        assert len(app.tabs) == 10
+    def test_app_loads_with_eleven_tabs(self, app):
+        assert len(app.tabs) == 11
         assert not app.exception
 
     def test_csv_upload_has_no_errors_in_any_tab(self, app, csv_bytes):
@@ -387,6 +387,39 @@ class TestTabDOE:
         assert len(settings) == 1
         temp = float(settings[0].set_index("Factor").loc["Temperature (°C)", "Setting"])
         assert temp == pytest.approx(50 + 20 * 8 / 12, abs=0.5)  # optimum of 8x - 6x^2 at x = 2/3
+
+
+def _lh_csv(ppm):
+    times = np.array([0, 15, 30, 45, 60, 90, 120], dtype=float)
+    c0 = ppm / 32.06 / 1000.0
+    rem = 100.0 * (c0 - _lh_model(times, 4e-4, 100.0, c0)) / c0
+    frame = pd.DataFrame({"Time (min)": times, "CatA Removal (%)": rem})
+    return (f"sample_{ppm}.csv", frame.to_csv(index=False).encode("utf-8"), "text/csv")
+
+
+class TestTabInitialRate:
+    PPMS = [200, 400, 600, 1000]
+
+    def _run(self, app):
+        app.file_uploader(key="initrate_files").set_value([_lh_csv(p) for p in self.PPMS]).run()
+        for idx, ppm in enumerate(self.PPMS):
+            app.tabs[10].number_input[idx].set_value(float(ppm))
+        app.run()
+
+    def test_four_files_give_expected_lh_parameters(self, app):
+        self._run(app)
+        assert not app.exception
+        tables = [d.value for d in app.tabs[10].dataframe]
+        row = next(t for t in tables if "k·K" in t.columns).iloc[0]
+        assert row["N"] == 4 and row["distinct C0"] == 4
+        assert row["k"].startswith("0.000407")
+        assert row["K"].startswith("98")
+
+    def test_c0_never_moves_to_another_file(self, app):
+        self._run(app)
+        app.file_uploader(key="initrate_files").set_value([_lh_csv(p) for p in self.PPMS[1:]]).run()
+        for widget, ppm in zip(app.tabs[10].number_input, self.PPMS[1:]):
+            assert widget.value in (0.0, float(ppm))
 
 
 class TestFigureExport:

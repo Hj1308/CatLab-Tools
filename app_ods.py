@@ -61,6 +61,7 @@ from catlab.kinetics_engine import (
 from catlab import __version__
 from catlab import doe
 from catlab import figures
+from catlab.initial_rate import estimate_r0, fit_lh
 from catlab.metrics import (
     _C0_both,
     _initial_tof_site,
@@ -2768,6 +2769,244 @@ def _tab_doe(cfg):
 
 
 # ================================================================
+# TAB 11 — Initial Rate (L-H)
+# ================================================================
+def _tab_initial_rate(cfg):
+    st.header("📐 Tab 11 — Initial Rate (L-H)")
+    st.markdown("""
+**Method:** one file = one initial concentration C0, with the same temperature,
+catalyst dose and oxidant conditions in every run. Each removal column is one
+catalyst, matched by exact column name across files. r0 is estimated from a
+no-intercept fit of C0 − C(t) = a·t − b·t² to the early points (removal ≤ 50 %,
+at least 3 points), then r0 vs C0 is fitted with
+r0 = a·C0 / (1 + K·C0).
+    """)
+    uploaded_files = st.file_uploader(
+        "Upload one file per initial concentration C0",
+        type=["xlsx", "csv"],
+        accept_multiple_files=True,
+        key="initrate_files",
+    )
+    if not uploaded_files:
+        st.info("Upload one file per initial concentration C0.")
+        return
+    st.subheader("Initial concentration C0 for each file")
+    c0_values = []
+    for uf in uploaded_files:
+        c0_values.append(
+            float(
+                st.number_input(
+                    f"C0 for **{uf.name}** ({cfg['c0_unit']})",
+                    min_value=0.0,
+                    value=0.0,
+                    step=1.0,
+                    key=f"initrate_C0_{uf.file_id}",
+                )
+            )
+        )
+    if not all(value > 0.0 for value in c0_values):
+        st.info("Enter a positive C0 for every uploaded file to run.")
+        return
+    c0_mol = []
+    for value in c0_values:
+        try:
+            c0_compound, _ = _C0_both(
+                value,
+                cfg["c0_unit"],
+                cfg.get("mw_poll"),
+                cfg.get("rho"),
+                cfg.get("n_sulfur", 1),
+                cfg.get("ppms_volumetric", True),
+            )
+        except ValueError as err:
+            st.error(str(err))
+            return
+        c0_mol.append(c0_compound)
+
+    table_a_rows = []
+    per_catalyst = {}
+    catalyst_order = []
+    for idx, (uf, c0) in enumerate(zip(uploaded_files, c0_mol)):
+        uf.seek(0)
+        df, time_col, removal_cols = _load_kinetic_data(uf)
+        if df is None:
+            continue
+        raw_t = df[time_col]
+        t_num = pd.to_numeric(raw_t, errors="coerce")
+        t_nonempty = raw_t.notna() & raw_t.astype(str).str.strip().ne("")
+        time_text_dropped = bool((t_nonempty & t_num.isna()).any())
+        t_arr = t_num.to_numpy(dtype=float)
+        for col in removal_cols:
+            if col not in per_catalyst:
+                per_catalyst[col] = []
+                catalyst_order.append(col)
+            raw_rem = df[col]
+            rem_num = pd.to_numeric(raw_rem, errors="coerce")
+            rem_nonempty = raw_rem.notna() & raw_rem.astype(str).str.strip().ne("")
+            rem_text_dropped = bool((rem_nonempty & rem_num.isna()).any())
+            rem_arr = rem_num.to_numpy(dtype=float)
+            res = estimate_r0(t_arr, rem_arr, c0)
+            notes = []
+            if time_text_dropped or rem_text_dropped:
+                notes.append("non-numeric value(s) dropped")
+            if res["ok"]:
+                if res["flag"]:
+                    notes.append("n = 3 floor used a point above 50 % removal")
+                per_catalyst[col].append((c0, res["r0"], res["se"]))
+            else:
+                notes.append(res["reason"] or "rejected")
+            table_a_rows.append(
+                {
+                    "Catalyst": col,
+                    "file": uf.name,
+                    "C0 (mmol/L)": round(c0 * 1000.0, 4),
+                    "points used": res["n_used"],
+                    "r0 (mol/L/min)": f"{res['r0']:.4e}" if res["ok"] else "—",
+                    "SE (mol/L/min)": f"{res['se']:.4e}" if res["ok"] else "—",
+                    "note": "; ".join(notes),
+                }
+            )
+
+    st.subheader("Table A — Initial rates per catalyst and file")
+    df_a = pd.DataFrame(table_a_rows)
+    if df_a.empty:
+        st.info("No catalyst series found in the uploaded files.")
+    else:
+        st.dataframe(df_a, use_container_width=True)
+        st.download_button(
+            "⬇️ Download Table A (CSV)",
+            df_a.to_csv(index=False).encode("utf-8"),
+            "initial_rate_table_a.csv",
+            "text/csv",
+            key="initrate_dl_a",
+        )
+
+    st.subheader("Table B — L-H parameters per catalyst")
+    table_b_rows = []
+    fits = {}
+    for cat in catalyst_order:
+        pts = per_catalyst.get(cat, [])
+        c0_arr = np.array([p[0] for p in pts], dtype=float)
+        r0_arr = np.array([p[1] for p in pts], dtype=float)
+        fit = fit_lh(c0_arr, r0_arr)
+        fits[cat] = fit
+        if fit["ok"]:
+            k_str = (
+                fmt_unc(fit["k"], fit["k_ci"], "mol·L⁻¹·min⁻¹")
+                if fit["K_determined"]
+                else "not determined"
+            )
+            K_str = (
+                fmt_unc(fit["K"], fit["K_ci"], "L/mol") if fit["K_determined"] else "not determined"
+            )
+            kK_str = fmt_unc(fit["kK"], fit["kK_ci"], "min⁻¹")
+            note = ""
+        else:
+            k_str = "—"
+            K_str = "—"
+            kK_str = "—"
+            note = fit["reason"] or "no fit"
+        table_b_rows.append(
+            {
+                "Catalyst": cat,
+                "k": k_str,
+                "K": K_str,
+                "k·K": kK_str,
+                "N": fit["N"],
+                "distinct C0": fit["distinct_C0"],
+                "note": note,
+            }
+        )
+    df_b = pd.DataFrame(table_b_rows)
+    if df_b.empty:
+        st.info("No catalyst fits available.")
+    else:
+        st.dataframe(df_b, use_container_width=True)
+        st.download_button(
+            "⬇️ Download Table B (CSV)",
+            df_b.to_csv(index=False).encode("utf-8"),
+            "initial_rate_table_b.csv",
+            "text/csv",
+            key="initrate_dl_b",
+        )
+
+    for cat in catalyst_order:
+        fit = fits[cat]
+        if fit["ok"] and not fit["K_determined"]:
+            st.warning(
+                f"{cat}: K is not determined by these data (the curvature of r0 vs C0 cannot "
+                "be distinguished from zero). Do not report k and K separately; k·K is the "
+                "better-supported value."
+            )
+        if not fit["ok"]:
+            st.info(f"{cat}: {fit['reason'] or 'no fit'}")
+        if fit["distinct_C0"] < 6:
+            st.info(
+                f"{cat}: At least 6 initial concentrations are recommended; with fewer, K is "
+                "often poorly determined."
+            )
+
+    for ci, cat in enumerate(catalyst_order):
+        fit = fits[cat]
+        if not fit["ok"]:
+            continue
+        pts = per_catalyst.get(cat, [])
+        c0_arr = np.array([p[0] for p in pts], dtype=float)
+        r0_arr = np.array([p[1] for p in pts], dtype=float)
+        se_arr = np.array([p[2] for p in pts], dtype=float)
+        color = COLORS[ci % len(COLORS)]
+        marker = MARKERS[ci % len(MARKERS)]
+        safe_cat = re.sub(r"[^A-Za-z0-9]+", "_", str(cat)).strip("_") or "catalyst"
+        base = f"initrate_{ci}_{safe_cat}"
+
+        fig, ax = plt.subplots(figsize=(6, 4))
+        ax.errorbar(
+            c0_arr * 1000.0,
+            r0_arr,
+            yerr=se_arr,
+            fmt=marker,
+            color=color,
+            capsize=3,
+            zorder=5,
+            label="r0 ± SE",
+        )
+        c0_line = np.linspace(c0_arr.min(), c0_arr.max(), 200)
+        r0_line = fit["a"] * c0_line / (1.0 + fit["K"] * c0_line)
+        ax.plot(c0_line * 1000.0, r0_line, "-", color=color, label="L-H fit")
+        ax.set_xlabel("C0 (mmol/L)")
+        ax.set_ylabel("r0 (mol·L⁻¹·min⁻¹)")
+        ax.set_title(f"{cat} — r0 vs C0")
+        ax.legend(fontsize=9)
+        fig.tight_layout()
+        _figure_downloads(fig, cfg, f"{base}_r0_vs_C0")
+        st.pyplot(fig)
+        plt.close(fig)
+
+        fig2, ax2 = plt.subplots(figsize=(6, 4))
+        ax2.scatter(1.0 / c0_arr, 1.0 / r0_arr, color=color, marker=marker, s=60, zorder=5)
+        inv_line_x = 1.0 / c0_line
+        inv_line_y = 1.0 / r0_line
+        order = np.argsort(inv_line_x)
+        ax2.plot(inv_line_x[order], inv_line_y[order], "-", color=color)
+        ax2.set_xlabel("1/C0 (L/mol)")
+        ax2.set_ylabel("1/r0 (L·min/mol)")
+        ax2.set_title(f"{cat} — 1/r0 vs 1/C0 — diagnostic only")
+        fig2.tight_layout()
+        _figure_downloads(fig2, cfg, f"{base}_inv_r0_vs_C0")
+        st.pyplot(fig2)
+        plt.close(fig2)
+
+    st.caption(
+        "A good L-H fit does not prove the mechanism: several mechanisms give the same rate "
+        "law. The CI reflects scatter of r0 only, not the error of estimating r0 from early "
+        "points. Use the same temperature, catalyst dose and oxidant concentration in every "
+        "run, with the oxidant in large excess. If the O/S ratio is fixed instead, the oxidant "
+        "concentration changes with C0 and k and K are apparent values for that ratio. Product "
+        "inhibition or a late first sample biases r0 low."
+    )
+
+
+# ================================================================
 # MAIN APP
 # ================================================================
 def main():
@@ -2802,6 +3041,7 @@ def main():
             "🌡️ Arrhenius",
             "🔍 Residuals",
             "🧭 DOE",
+            "📐 Initial Rate (L-H)",
         ]
     )
     with tabs[0]:
@@ -2824,6 +3064,8 @@ def main():
         _tab_residuals(cfg, uploaded)
     with tabs[9]:
         _tab_doe(cfg)
+    with tabs[10]:
+        _tab_initial_rate(cfg)
 
 
 if __name__ == "__main__":

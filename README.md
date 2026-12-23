@@ -197,6 +197,30 @@ Reports Eₐ and A with **95% confidence intervals**.
 
 ---
 
+## 📐 Initial rate vs C0 (L-H)
+
+One file is one initial concentration C0, with the same temperature, catalyst dose and
+oxidant conditions in every run. Each removal column is one catalyst, matched by exact
+column name across files.
+
+- Replicate rows at the same time are averaged; at least 3 distinct times t > 0 are required.
+- r0 is the no-intercept least-squares fit C0 − C(t) = a·t − b·t² over the early points
+  (removal ≤ 50 %, minimum 3 points; flagged if the minimum forces a point above 50 %).
+- The L-H fit r0 = a·C0 / (1 + K·C0) fits a = k·K and K, unweighted, and needs at least
+  3 distinct C0 (6 or more recommended).
+- k and K are reported only when the 95 % CI half-width of K is smaller than K and
+  K·max(C0) ≥ 1e-3; otherwise only k·K is reported.
+- Limitations: a good L-H fit does not prove the mechanism because several mechanisms
+  give the same rate law; the CI reflects scatter of r0 only, not the error of estimating
+  r0 from early points; use the same temperature, catalyst dose and oxidant concentration
+  in every run, with the oxidant in large excess; if the O/S ratio is fixed instead, the
+  oxidant concentration changes with C0 and k and K are apparent values for that ratio;
+  product inhibition or a late first sample biases r0 low.
+
+Source: Ollis, D. F. (2018), Front. Chem. 6:378, doi 10.3389/fchem.2018.00378.
+
+---
+
 ## 📦 Supported Units & Concentration Logic
 
 ### ppmS vs ppm — Key Distinction
