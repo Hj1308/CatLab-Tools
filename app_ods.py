@@ -162,6 +162,28 @@ def _time_unit_suspicious(header):
     return any(w in _NON_MINUTE_UNITS for w in re.findall(r"[a-z]+", str(header).lower()))
 
 
+_SD_COLUMN_RE = re.compile(r"\bsd\s*\(\s*%\s*\)\s*$|\bremoval\s+sd\s*$", re.IGNORECASE)
+
+
+def _is_sd_column(col):
+    return _SD_COLUMN_RE.search(str(col)) is not None
+
+
+def _column_key(col):
+    """Column name without a trailing "(%)", lower case, single spaces."""
+    name = re.sub(r"\(\s*%\s*\)\s*$", "", str(col))
+    return " ".join(name.split()).lower()
+
+
+def sd_column_for(df, removal_col):
+    """Return the SD column matching a catalyst removal column, or None."""
+    expected = _column_key(removal_col) + " sd"
+    for col in df.columns:
+        if _is_sd_column(col) and _column_key(col) == expected:
+            return col
+    return None
+
+
 # -- FIX I: Centralised data loader ------------------------------
 def _load_kinetic_data(uploaded):
     # Every tab reads the same UploadedFile; read_csv leaves the cursor at the
@@ -199,14 +221,24 @@ def _load_kinetic_data(uploaded):
             "CatLab assumes minutes for all rate constants (k in min⁻¹ etc.). "
             "Convert the column to minutes before uploading."
         )
-    removal_cols = [c for c in df.columns if "removal" in str(c).lower()]
+    removal_cols = [c for c in df.columns if "removal" in str(c).lower() and not _is_sd_column(c)]
     if not removal_cols:
         removal_cols = [
-            c for c in df.columns if c != time_col and pd.api.types.is_numeric_dtype(df[c])
+            c
+            for c in df.columns
+            if c != time_col and not _is_sd_column(c) and pd.api.types.is_numeric_dtype(df[c])
         ]
     if not removal_cols:
         st.error("No data columns found. Add catalyst removal (%) columns next to Time.")
         return None, None, None
+    sd_cols = [c for c in df.columns if _is_sd_column(c)]
+    matched_sd = {sd_column_for(df, rc) for rc in removal_cols}
+    unmatched_sd = [c for c in sd_cols if c not in matched_sd]
+    if unmatched_sd:
+        st.warning(
+            "⚠️ SD column(s) matching no catalyst column ignored: "
+            + ", ".join(str(c) for c in unmatched_sd)
+        )
     return df, time_col, removal_cols
 
 

@@ -697,24 +697,56 @@ _MODEL_SPECS = [
 ]
 
 
-def _fit_nonlinear(time, Ct, C0):
+def _fit_nonlinear(time, Ct, C0, sigma=None):
     t_all = np.asarray(time, dtype=float)
     Ct_all = np.asarray(Ct, dtype=float)
     anchor = _anchor_mask(t_all, Ct_all, C0)
     t = t_all[~anchor]
     Ct = Ct_all[~anchor]
+    sigma_pts = None
+    s = None
+    if sigma is not None:
+        sigma_all = np.asarray(sigma, dtype=float)
+        if sigma_all.shape != t_all.shape:
+            raise ValueError("sigma must have the same length as time")
+        sigma_pts = sigma_all[~anchor]
+        if not np.all(np.isfinite(sigma_pts)) or np.any(sigma_pts <= 0):
+            raise ValueError("sigma must be finite and > 0 on non-anchor points")
+        s = sigma_pts / np.exp(np.mean(np.log(sigma_pts)))
     n = len(t)
     results = {}
 
     for name, func, p0, bounds, maxfev, bounded, prepare, post in _MODEL_SPECS:
         f = partial(func, C0=C0)
         try:
-            p, pcov = curve_fit(f, t, Ct, p0=p0, bounds=bounds, maxfev=maxfev, **FIT_TOL)
+            if sigma_pts is None:
+                p, pcov = curve_fit(f, t, Ct, p0=p0, bounds=bounds, maxfev=maxfev, **FIT_TOL)
+            else:
+                p, pcov = curve_fit(
+                    f,
+                    t,
+                    Ct,
+                    p0=p0,
+                    sigma=s,
+                    absolute_sigma=False,
+                    bounds=bounds,
+                    maxfev=maxfev,
+                    **FIT_TOL,
+                )
             se = np.sqrt(np.diag(pcov))
             if prepare is not None:
                 p, se = prepare(p, se)
             if bounded:
-                at_bound = _params_at_bound(f, t, Ct, p, BOUNDED_SHAPE_PARAMS[name])
+                if sigma_pts is None:
+                    at_bound = _params_at_bound(f, t, Ct, p, BOUNDED_SHAPE_PARAMS[name])
+                else:
+                    at_bound = _params_at_bound(
+                        lambda tt, *pp: f(tt, *pp) / s,
+                        t,
+                        Ct / s,
+                        p,
+                        BOUNDED_SHAPE_PARAMS[name],
+                    )
                 if at_bound:
                     se = np.full_like(se, np.nan)
             else:
@@ -722,13 +754,19 @@ def _fit_nonlinear(time, Ct, C0):
             pred = f(t, *p)
             r2v = _r2(Ct, pred)
             np_ = N_PARAMS[name]
+            if sigma_pts is None:
+                aic = _aic(Ct, pred, np_)
+                aicc = _aicc(Ct, pred, np_)
+            else:
+                aic = _aic(Ct / s, pred / s, np_)
+                aicc = _aicc(Ct / s, pred / s, np_)
             results[name] = {
                 "params": tuple(p) + (C0,),
                 "R2": r2v,
                 "pred": pred,
                 "adj_r2": _adj_r2(r2v, n, np_),
-                "aic": _aic(Ct, pred, np_),
-                "aicc": _aicc(Ct, pred, np_),
+                "aic": aic,
+                "aicc": aicc,
                 **post(p, se, at_bound, C0),
             }
         except (RuntimeError, ValueError) as e:
