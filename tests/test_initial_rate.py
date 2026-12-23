@@ -116,3 +116,15 @@ def test_random_linear_rates_keep_k_undetermined():
         r0 = s * c
         fit = fit_lh(c, r0)
         assert not fit["K_determined"]
+
+
+def test_k_at_the_zero_bound_does_not_divide_by_zero(monkeypatch):
+    def fake_curve_fit(*args, **kwargs):
+        return np.array([1.0, 1e-200]), np.eye(2) * 1e-6
+
+    monkeypatch.setattr("catlab.initial_rate.curve_fit", fake_curve_fit)
+    fit = fit_lh(C0_VALUES, 0.02 * C0_VALUES)
+    assert fit["ok"]
+    assert not fit["K_determined"]
+    assert np.isnan(fit["k"])
+    assert np.isfinite(fit["kK"])

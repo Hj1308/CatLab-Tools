@@ -179,7 +179,8 @@ def fit_lh(c0, r0):
     a_ci = tcrit * se_a
     K_ci = tcrit * se_K
 
-    if K > 0.0 and np.isfinite(K):
+    # Below this curvature k = a/K is meaningless, and K**4 can underflow to 0.
+    if np.isfinite(K) and K * Cmax >= 1e-3:
         k = a / K
         k_var = cov_a / K**2 + (a**2) * cov_K / K**4 - 2.0 * a * cov_aK / K**3
         se_k = float(np.sqrt(max(k_var, 0.0))) if np.isfinite(k_var) else nan
