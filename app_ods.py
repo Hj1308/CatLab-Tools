@@ -942,8 +942,13 @@ def _tab_kinetics(cfg, uploaded):
         for j, (ti, ri) in enumerate(zip(t_raw, removal_raw)):
             Ct_i = C0 * (1 - ri / 100.0)
             yerr = None
-            if sd_raw is not None and j < len(sd_raw) and np.isfinite(sd_raw[j]):
-                yerr = abs(C0 * sd_raw[j] / 100.0 * 1000.0)
+            if (
+                sd_raw is not None
+                and j < len(sd_raw)
+                and np.isfinite(sd_raw[j])
+                and sd_raw[j] >= 0.0
+            ):
+                yerr = C0 * sd_raw[j] / 100.0 * 1000.0
             if ti in excl_times:
                 if yerr is not None:
                     ax.errorbar(
@@ -1313,10 +1318,14 @@ def _tab_kinetics(cfg, uploaded):
             Ct_all = C0 * (1 - removal_raw / 100.0)
             marker = MARKERS[ci % len(MARKERS)]
             sd_raw = sd_full_per_cat.get(col)
-            if sd_raw is not None and np.any(np.isfinite(sd_raw[: len(t_raw)])):
-                sd_vals = sd_raw[: len(t_raw)]
-                valid = np.isfinite(sd_vals)
-                err = np.abs(C0 * sd_vals[valid] / 100.0 * 1000.0)
+            sd_vals = sd_raw[: len(t_raw)] if sd_raw is not None else None
+            valid = (
+                np.isfinite(sd_vals) & (sd_vals >= 0.0)
+                if sd_vals is not None
+                else np.zeros(len(t_raw), dtype=bool)
+            )
+            if np.any(valid):
+                err = C0 * sd_vals[valid] / 100.0 * 1000.0
                 ax2.errorbar(
                     t_raw[valid],
                     Ct_all[valid] * 1000,
